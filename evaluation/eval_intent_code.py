@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""Code protocol step/correctness evaluation (0-1 per turn) using judge API.
+"""Code protocol intent score evaluation (0-3 scale) using an OpenAI-compatible judge API.
 
-Evaluates each code generation turn for correctness by comparing against reference trace steps.
-适用于 Code 协议的逐轮正确性评估。
+Reads predictions and reference traces, judges each model trajectory's intent
+against the reference, outputs scores via LLM-as-a-judge.
+适用于 Code 协议（模型自由编写 Python 代码）。
 
 Usage:
-    python -m evaluation.eval_correctness_code_simple \
+    python -m evaluation.eval_intent_code \
         --model qwen3.5-397b-a17b --protocol code \
         --predictions-dir eval_results/code \
         --reference-trace reference_trace.jsonl \
@@ -26,6 +27,7 @@ from typing import Any
 
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+PROMPTS_DIR = SCRIPT_DIR / "prompts"
 
 
 def read_jsonl(path: Path) -> list[dict[str, Any]]:
@@ -38,77 +40,60 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def extract_code_blocks(text: str) -> list[str]:
-    """Extract Python code blocks from text."""
-    patterns = [
-        re.compile(r"```python(.*?)```", re.DOTALL | re.IGNORECASE),
-        re.compile(r"```(.*?)```", re.DOTALL),
-    ]
-    blocks = []
-    for pattern in patterns:
-        for match in pattern.finditer(text):
-            block = match.group(1).strip()
-            if block and not block.startswith("#"):
-                blocks.append(block)
-    return blocks
-
-
-def build_judge_inputs(model_answer: dict[str, Any], ref_trace: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build judge input for each code turn."""
+def build_judge_input(model_answer: dict[str, Any], ref_trace: dict[str, Any]) -> dict[str, Any]:
+    """Build judge input from model answer and reference trace."""
     question = str(model_answer.get("question") or "")
     gold_answer = str(model_answer.get("gold_answer") or "")
     task_id = str(model_answer.get("task_id", "unknown"))
     
-    # Extract conversation turns with code
+    # Extract generated code blocks from conversation
     conversation = model_answer.get("record", {}).get("conversation", [])
-    turns = []
-    for idx, turn in enumerate(conversation):
+    code_blocks = []
+    for turn in conversation:
         if isinstance(turn, dict):
             raw_output = turn.get("raw_model_output", "") or ""
-            code_blocks = extract_code_blocks(raw_output)
-            tool_use = turn.get("tool_use", {})
-            
-            if code_blocks or tool_use:
-                turns.append({
-                    "turn_num": idx + 1,
-                    "code": "\n".join(code_blocks[:2]),  # First 2 code blocks
-                    "tool_call": tool_use.get("name", "") if tool_use else None,
-                    "args": tool_use.get("arguments", {}),
-                })
+            # Try to extract code blocks
+            for pattern in [_CODE_BLOCK_PATS]:
+                match = pattern.search(raw_output)
+                if match:
+                    code_blocks.append(match.group(1).strip())
+                    break
     
-    judge_inputs = []
-    for turn in turns:
-        prompt_text = f"""Task ID: {task_id}
+    prompt_text = f"""Task ID: {task_id}
 Question: {question}
 Gold Answer: {gold_answer}
 
-Model Turn {turn['turn_num']}:
+Model Generated Code ({len(code_blocks)} turns):
 """
-        if turn['code']:
-            lines = turn['code'].split('\n')[:15]
-            prompt_text += f"```python\n" + "\n".join(lines)
-            if len(turn['code'].split('\n')) > 15:
-                prompt_text += "\n... (truncated)"
-            prompt_text += "\n```\n"
-        
-        if turn['tool_call']:
-            prompt_text += f"\nTool Call: {turn['tool_call']}\nArguments: {turn['args']}"
-        
-        prompt_text += """
-Is this turn correct? Judge whether:
-1. The code/logic is appropriate for answering the question
-2. The approach aligns with expected strategy
-3. This step would help achieve the gold answer
-
-Respond <correct>yes</correct> or <correct>no</correct>, then <reason>Your reasoning</reason>.
-"""
-        judge_inputs.append({
-            "sample_id": f"{task_id}__turn{turn['turn_num']}",
-            "prompt_text": prompt_text,
-            "record": {"task_id": task_id, "turn_num": turn['turn_num']},
-        })
+    for i, code in enumerate(code_blocks, 1):
+        lines = code.split('\n')[:10]  # First 10 lines
+        prompt_text += f"\n### Turn {i}\n"
+        prompt_text += "\n".join(lines)
+        if len(code.split('\n')) > 10:
+            prompt_text += "\n... (truncated)\n"
     
-    return judge_inputs
+    prompt_text += """
+Evaluate the model's overall strategy/intent (0-3):
+- 3: Perfect - matches reference intent exactly or uses an equally good strategy
+- 2: Good - reasonable approach with minor issues (e.g., missed non-critical ops, slightly suboptimal choices)
+- 1: Weak - attempts relevant code but misses key insights
+- 0: Incorrect - wrong approach, no effort, or completely off-track
+
+Respond with <score>X</score> where X is 0-3, and <reason>Your reasoning</reason>.
+"""
+    
+    return {
+        "sample_id": task_id,
+        "prompt_text": prompt_text,
+        "record": {"task_id": task_id, "question": question, "gold_answer": gold_answer},
+    }
+
+
+_CODE_BLOCK_PATS = (
+    re.compile(r"<code>(.*?)</code>", re.DOTALL | re.IGNORECASE),
+    re.compile(r"```python(.*?)```", re.DOTALL | re.IGNORECASE),
+    re.compile(r"```(.*?)```", re.DOTALL),
+)
 
 
 def run_judge(input_path: Path, output_path: Path, args: argparse.Namespace) -> None:
@@ -128,79 +113,57 @@ def run_judge(input_path: Path, output_path: Path, args: argparse.Namespace) -> 
     if args.base_url:
         cmd += ["--base-url", args.base_url]
     
-    print(f"[judge] Running correctness judge on {output_path}")
+    print(f"[judge] Running intent judge on {output_path}")
     result = subprocess.run(cmd)
     if result.returncode != 0:
         raise RuntimeError(f"Judge failed with exit code {result.returncode}")
 
 
-def parse_correct(response_text: str) -> tuple[bool | None, str]:
-    match = re.search(r"<correct>\s*(yes|no)\s*</correct>", response_text, re.I)
+def parse_score(response_text: str) -> tuple[int | None, str]:
+    match = re.search(r"<score>\s*([0-3])\s*</score>", response_text, re.I)
     if match:
-        value = match.group(1).lower()
-        correct = value in {"yes"}
+        score = int(match.group(1))
         reason_match = re.search(r"<reason>\s*(.*?)\s*</reason>", response_text, re.I | re.S)
         reason = reason_match.group(1).strip() if reason_match else "No reason"
-        return correct, reason
+        return score, reason
     return None, f"Unparseable: {response_text[:100]}"
 
 
 def summarize(verdicts_path: Path, out_summary: Path) -> dict[str, Any]:
     rows = read_jsonl(verdicts_path) if verdicts_path.is_file() else []
+    scores = []
     
-    # Group by task_id
-    tasks: dict[str, list[tuple[int, bool | None, str]]] = {}
     for out in rows:
         record = out.get("record", {}) if isinstance(out.get("record"), dict) else {}
-        task_id = str(record.get("task_id", "unknown"))
-        turn_num = int(record.get("turn_num", 0))
         response = out.get("response_text", "")
-        correct, reason = parse_correct(response)
+        score, reason = parse_score(response)
         
-        if task_id not in tasks:
-            tasks[task_id] = []
-        tasks[task_id].append((turn_num, correct, reason))
+        verdict = {
+            "task_id": str(record.get("task_id") or "unknown"),
+            "intent_score": score,
+            "reason": reason,
+        }
+        scores.append(verdict)
     
-    # Compute task-level metrics
-    task_stats = []
-    total_turns = 0
-    correct_turns = 0
-    
-    for task_id, turns in sorted(tasks.items()):
-        valid_turns = [(t, c) for t, c, _ in turns if c is not None]
-        if not valid_turns:
-            continue
-        
-        turn_correct = sum(1 for _, c in valid_turns if c)
-        turn_total = len(valid_turns)
-        turn_accuracy = turn_correct / turn_total
-        total_turns += turn_total
-        correct_turns += turn_correct
-        
-        task_stats.append({
-            "task_id": task_id,
-            "num_turns": turn_total,
-            "correct_turns": turn_correct,
-            "turn_correctness": turn_accuracy,
-        })
-    
-    overall_acc = (correct_turns / total_turns) if total_turns else None
+    valid_scores = [s["intent_score"] for s in scores if s["intent_score"] is not None]
+    mean_score = sum(valid_scores) / len(valid_scores) if valid_scores else None
     
     summary = {
-        "total_tasks": len(tasks),
-        "total_turns": total_turns,
-        "correct_turns": correct_turns,
-        "overall_turn_correctness": overall_acc,
+        "total_tasks": len(scores),
+        "judged": len(valid_scores),
+        "mean_intent_score": mean_score,
+        "max_possible": 3.0,
+        "normalized_mean": (mean_score / 3.0) if mean_score else None,
         "verdicts_path": str(verdicts_path),
     }
     
-    detail_path = verdicts_path.with_name("correctness_verdicts_detail.jsonl")
+    detail_path = verdicts_path.with_name("intent_verdicts_detail.jsonl")
     with detail_path.open("w", encoding="utf-8") as f:
-        for stat in task_stats:
-            f.write(json.dumps(stat, ensure_ascii=False) + "\n")
+        for v in scores:
+            f.write(json.dumps(v, ensure_ascii=False) + "\n")
     
     write_json(out_summary, summary)
-    print(f"[summary] turn_correctness={overall_acc:.4f} correct={correct_turns}/{total_turns}")
+    print(f"[summary] mean_intent={mean_score:.3f}/3.0 judged={len(valid_scores)}/{len(scores)}")
     return summary
 
 
@@ -217,7 +180,7 @@ def main():
     ap.add_argument("--protocol", default="code", choices=["code"])
     ap.add_argument("--predictions-dir", type=Path, required=True)
     ap.add_argument("--predict", type=str, help="Prediction filename pattern")
-    ap.add_argument("--reference-trace", type=Path, required=True)
+    ap.add_argument("--reference-trace", type=Path, required=True, help="Reference trace JSONL")
     ap.add_argument("--judge-model", required=True)
     ap.add_argument("--judge-api", required=True, choices=["openai-chat", "anthropic-messages"])
     ap.add_argument("--base-url", default="", help="Judge base URL")
@@ -237,20 +200,20 @@ def main():
     ref_traces = read_jsonl(args.reference_trace)
     
     predictions = read_jsonl(pred_path)
-    all_judge_inputs = []
+    input_records = []
     
     for pred in predictions:
         ref = next((r for r in ref_traces if r.get("task_id") == pred.get("task_id")), {})
-        judge_inputs = build_judge_inputs(pred, ref)
-        all_judge_inputs.extend(judge_inputs)
+        input_rec = build_judge_input(pred, ref)
+        input_records.append(input_rec)
     
     judge_label = f"{args.judge_model}".replace("/", "_")
-    out_base = SCRIPT_DIR.parent / "eval_results" / "judge_reference" / args.protocol / args.model / "correctness"
+    out_base = SCRIPT_DIR.parent / "eval_results" / "judge_reference" / args.protocol / args.model / "intent"
     out_base.mkdir(parents=True, exist_ok=True)
     
     judge_input = out_base / "judge_input.jsonl"
     with judge_input.open("w", encoding="utf-8") as f:
-        for rec in all_judge_inputs:
+        for rec in input_records:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
     
     judge_output = out_base / "judge_raw.jsonl"

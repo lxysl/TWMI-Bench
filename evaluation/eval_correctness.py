@@ -5,7 +5,7 @@ Evaluates each tool call in a model's trajectory for correctness by comparing
 against reference trace steps. Outputs binary scores via LLM-as-a-judge.
 
 Usage:
-    python -m evaluation.eval_correctness_simple \
+    python -m evaluation.eval_correctness \
         --model qwen3.5-397b-a17b --protocol atomic \
         --predictions-dir eval_results/atomic \
         --reference-trace reference_trace.jsonl \

@@ -5,7 +5,7 @@ This script evaluates model answers against gold answers and outputs verdicts.
 It reads predictions from JSONL files and uses a LLM-as-a-judge to determine correctness.
 
 Usage:
-    python -m evaluation.eval_final_answer_accuracy_simple \
+    python -m evaluation.eval_final_answer_accuracy \
         --model gpt-5.4-thinking --protocol atomic \
         --predictions-dir eval_results/atomic \
         --judge-model qwen3.5-397b-a17b \

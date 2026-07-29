@@ -71,7 +71,7 @@ MODEL_REGISTRY: Dict[str, ModelSpec] = {
         alias="gpt-5.6-luna-high",
         kind="api",
         real_id="gpt-5.6-luna",
-        base_url="https://api.cheapcodex.ccwu.cc",
+        base_url="https://api.cheapcodex.ccwu.cc/v1",
         extra_aliases=("gpt-5.6-luna",),
         default_reasoning_effort="high",
     ),

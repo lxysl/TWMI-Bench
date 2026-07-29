@@ -5,7 +5,7 @@ Reads predictions and reference traces, judges each model trajectory's intent
 against the reference, outputs scores via LLM-as-a-judge.
 
 Usage:
-    python -m evaluation.eval_intent_simple \
+    python -m evaluation.eval_intent \
         --model qwen3.5-397b-a17b --protocol atomic \
         --predictions-dir eval_results/atomic \
         --reference-trace reference_trace.jsonl \

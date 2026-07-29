@@ -67,11 +67,11 @@ TWMI-Bench/
 ├── direct/                       # Direct inference runners (no tools)
 ├── tool-search/                  # Tool search protocol runners
 ├── evaluation/                   # Evaluation scripts
-│   ├── eval_final_answer_accuracy_simple.py
-│   ├── eval_intent_simple.py
-│   ├── eval_correctness_simple.py
-│   ├── eval_intent_code_simple.py
-│   ├── eval_correctness_code_simple.py
+│   ├── eval_final_answer_accuracy.py
+│   ├── eval_intent.py
+│   ├── eval_correctness.py
+│   ├── eval_intent_code.py
+│   ├── eval_correctness_code.py
 │   └── prompts/                  # Judge prompt templates
 ├── configs/                      # Configuration files
 │   ├── api.json.example         # API template
@@ -151,7 +151,7 @@ done
 Evaluate overall strategy against reference trace:
 
 ```bash
-python -m evaluation.eval_intent_code_simple \
+python -m evaluation.eval_intent_code \
     --model qwen3.5-397b-a17b \
     --protocol code \
     --predictions-dir eval_results/code \
@@ -180,7 +180,7 @@ eval_results/<protocol>/<model>/
 Use LLM-as-a-judge to compare model answer vs gold answer:
 
 ```bash
-python -m evaluation.eval_final_answer_accuracy_simple \
+python -m evaluation.eval_final_answer_accuracy \
     --model qwen3.5-397b-a17b \
     --protocol tool \
     --predictions-dir eval_results/tool \
@@ -198,7 +198,7 @@ Outputs `summary.json` with accuracy metrics per category/dimension.
 Evaluate overall trajectory strategy against reference trace:
 
 ```bash
-python -m evaluation.eval_intent_simple \
+python -m evaluation.eval_intent \
     --model qwen3.5-397b-a17b \
     --protocol tool \
     --predictions-dir eval_results/tool \
@@ -220,7 +220,7 @@ Scores:
 Evaluate each tool call for correctness:
 
 ```bash
-python -m evaluation.eval_correctness_simple \
+python -m evaluation.eval_correctness \
     --model qwen3.5-397b-a17b \
     --protocol tool \
     --predictions-dir eval_results/tool \

@@ -41,11 +41,14 @@ from cli.registry import (  # noqa: E402
 def parse_args() -> argparse.Namespace:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--model", required=False, default="",
-                    help="Model alias from registry (e.g. gpt-5.4-0305-global, thyme).")
+                    help="Model alias from registry (e.g. gpt-5.4-thinking, thyme).")
     ap.add_argument("--protocol", required=False, default="",
-                    help="One of: atomic, general, tool-search, direct.")
+                    help="One of: tool, code, tool-search, direct.")
     ap.add_argument("--task-dir", type=Path, default=None,
                     help="Flat task directory built by `cli.prepare`.")
+    ap.add_argument("--dataset-root", type=Path, default=None,
+                    help="Root directory for resolving relative image paths in task JSONs. "
+                         "Default: parent of this repository.")
     ap.add_argument("--out-dir", type=Path, default=None,
                     help="Override per-task run dir. Default: eval_results/<protocol>/<slug><suffix>.")
     ap.add_argument("--temperature", type=float, default=0.0,
@@ -150,10 +153,12 @@ def build_command(args: argparse.Namespace, spec: ModelSpec, proto: ProtocolSpec
         task_delay = proto.default_task_delay_local if spec.kind == "local" else proto.default_task_delay_api
 
     temperature = spec.default_temperature if spec.default_temperature >= 0 else args.temperature
+    dataset_root = (args.dataset_root.expanduser().resolve()
+                    if args.dataset_root is not None else ROOT)
     cmd: list[str] = [
         python_bin, str(runner),
         "--task_dir", str(task_dir),
-        "--dataset_root", str(ROOT),
+        "--dataset_root", str(dataset_root),
         "--out_dir", str(out_dir),
         "--temperature", str(temperature),
         "--task_delay", str(task_delay),
