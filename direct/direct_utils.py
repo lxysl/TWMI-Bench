@@ -14,9 +14,9 @@ import time
 import traceback
 from dataclasses import dataclass
 from pathlib import Path
+sys.path.insert(0, str((Path(__file__).parent.parent / "utils")))
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from common_utils import ensure_dir, image_to_data_url, safe_name, utc_ts, write_json
 

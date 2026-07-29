@@ -10,10 +10,10 @@ import sys
 import time
 import traceback
 from pathlib import Path
+sys.path.insert(0, str((Path(__file__).parent.parent / "utils")))
 from typing import Any, Dict, List, Optional
 
 # Add parent directory to Python path
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from common_utils import (
     ensure_dir,
@@ -950,6 +950,7 @@ def run_one_rollout(
         replay_lines = [
             "import json, os, runpy",
             "from pathlib import Path",
+sys.path.insert(0, str((Path(__file__).parent.parent / "utils")))
             "",
             "RUN_DIR = Path(__file__).resolve().parent",
             f"ORIGINAL_IMAGE_FILES = {original_image_paths_repr}",

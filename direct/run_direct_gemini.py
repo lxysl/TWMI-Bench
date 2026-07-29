@@ -6,9 +6,9 @@ import argparse
 import sys
 import time
 from pathlib import Path
+sys.path.insert(0, str((Path(__file__).parent.parent / "utils")))
 from typing import Any, Dict, Tuple
 
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from direct_utils import (
     add_common_args,
