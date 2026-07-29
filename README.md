@@ -73,11 +73,9 @@ TWMI-Bench/
 │   ├── eval_intent_code.py
 │   ├── eval_correctness_code.py
 │   └── prompts/                  # Judge prompt templates
-├── configs/                      # Configuration files
-│   ├── api.json.example         # API template
-│   └── search_config.json       # Search tool config
-├── tools/                        # Shared utilities
-│   └── request_llm_tool.py      # LLM API request helper
+├── utils/                        # Shared modules (toolbox, image/dataset utils, API compat)
+├── tools/                        # Standalone helpers
+│   └── request_llm_tool.py      # Batch LLM API request tool (used by judges)
 ├── models/                       # Local models (thyme, deepeyes)
 └── benchmarks/                   # Task data (user-provided)
 ```

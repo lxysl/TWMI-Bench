@@ -21,6 +21,7 @@ from typing import Iterable, List
 THIS_DIR = Path(__file__).resolve().parent
 AGENTIC_DIR = THIS_DIR.parent
 sys.path.insert(0, str(AGENTIC_DIR))
+sys.path.insert(0, str(AGENTIC_DIR / "utils"))
 
 from common_utils import ensure_dir, write_json  # noqa: E402
 from prepare_local_tasks import build_prompt  # noqa: E402

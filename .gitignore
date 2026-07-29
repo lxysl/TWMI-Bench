@@ -68,5 +68,3 @@ __pycache__/
 evaluation/results/
 eval_results/
 
-# Shared utilities
-utils/

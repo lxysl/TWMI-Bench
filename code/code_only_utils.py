@@ -14,7 +14,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-sys.path.insert(0, str((Path(__file__).parent.parent / "utils")))
+
 from typing import Any, Dict, List, Tuple
 
 _CODE_RE = re.compile(r"<code>(.*?)</code>", re.IGNORECASE | re.DOTALL)
@@ -185,7 +185,7 @@ import os
 import re
 import runpy
 from pathlib import Path
-sys.path.insert(0, str((Path(__file__).parent.parent / "utils")))
+
 
 RUN_DIR = Path(__file__).resolve().parent
 CODE = RUN_DIR / 'model_code.py'

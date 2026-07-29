@@ -64,7 +64,7 @@ def main() -> None:
         raise SystemExit(f"runs_dir not found: {runs_dir}")
 
     python_bin = os.environ.get("PYTHON_BIN") or "python"
-    evaluator = AGENTIC_DIR / "evaluate_local_answers.py"
+    evaluator = AGENTIC_DIR / "utils" / "evaluate_local_answers.py"
     cmd = [
         python_bin, str(evaluator),
         "--task_dir", str(task_dir),

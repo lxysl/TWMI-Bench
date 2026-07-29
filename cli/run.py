@@ -288,7 +288,7 @@ def main() -> None:
 
     env = os.environ.copy()
     # Make sure imports inside the runners can find sibling modules.
-    env["PYTHONPATH"] = f"{AGENTIC_DIR}:{env.get('PYTHONPATH', '')}".rstrip(":")
+    env["PYTHONPATH"] = f"{AGENTIC_DIR}:{AGENTIC_DIR / 'utils'}:{env.get('PYTHONPATH', '')}".rstrip(":")
 
     rc = subprocess.run(cmd, env=env, cwd=str(AGENTIC_DIR)).returncode
     if rc != 0:

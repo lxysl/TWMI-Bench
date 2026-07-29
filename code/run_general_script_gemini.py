@@ -25,7 +25,6 @@ from common_utils import (
     utc_ts,
     write_json,
 )
-from cli.registry import DEFAULT_GEMINI_OPENAI_BASE_URL, resolve_gemini_openai_ak_file
 from dataset_utils import resolve_dataset_root, resolve_image_path
 from gemini_native_compat import DEFAULT_GEMINI_AK_FILE, DEFAULT_GEMINI_BASE_URL, make_gemini_client
 from ast_ops import infer_ops_and_saves, infer_tool_events
@@ -950,7 +949,6 @@ def run_one_rollout(
         replay_lines = [
             "import json, os, runpy",
             "from pathlib import Path",
-sys.path.insert(0, str((Path(__file__).parent.parent / "utils")))
             "",
             "RUN_DIR = Path(__file__).resolve().parent",
             f"ORIGINAL_IMAGE_FILES = {original_image_paths_repr}",
@@ -1081,15 +1079,14 @@ def main():
 
     api_config_path = Path(args.api_config) if args.api_config else None
     if args.api_format == "openai":
-        resolved_base_url = args.base_url or DEFAULT_GEMINI_OPENAI_BASE_URL
+        resolved_base_url = args.base_url
         resolved_api_key = args.api_key or None
         if not resolved_api_key:
-            if args.ak_file:
-                ak_path = Path(args.ak_file)
-                if not ak_path.is_file():
-                    raise FileNotFoundError(f"Gemini OpenAI-compatible AK file not found: {ak_path}")
-            else:
-                ak_path = resolve_gemini_openai_ak_file("")
+            if not args.ak_file:
+                raise SystemExit("api_format=openai requires --api_key or --ak_file")
+            ak_path = Path(args.ak_file)
+            if not ak_path.is_file():
+                raise FileNotFoundError(f"Gemini OpenAI-compatible AK file not found: {ak_path}")
             resolved_api_key = ak_path.read_text(encoding="utf-8").strip()
         client = make_openai_client(
             api_key=resolved_api_key,
