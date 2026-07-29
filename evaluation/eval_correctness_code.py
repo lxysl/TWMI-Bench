@@ -11,7 +11,7 @@ Usage:
         --reference-trace reference_trace.jsonl \
         --judge-model qwen3.5-397b-a17b \
         --judge-api openai-chat \
-        --judge-base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+        --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
         --judge-ak-file dashscope_ak_file.txt
 """
 from __future__ import annotations
@@ -38,19 +38,31 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
-def extract_code_blocks(text: str) -> list[str]:
-    """Extract Python code blocks from text."""
-    patterns = [
-        re.compile(r"```python(.*?)```", re.DOTALL | re.IGNORECASE),
-        re.compile(r"```(.*?)```", re.DOTALL),
-    ]
-    blocks = []
-    for pattern in patterns:
-        for match in pattern.finditer(text):
-            block = match.group(1).strip()
-            if block and not block.startswith("#"):
-                blocks.append(block)
-    return blocks
+_CODE_FILE_RE = re.compile(r"model_code_turn_(\d+)\.py$")
+
+
+def load_code_turns(model_answer: dict[str, Any]) -> list[dict[str, Any]]:
+    """Load per-turn code + execution output from the run directory."""
+    run_dir = model_answer.get("run_dir")
+    turns: list[dict[str, Any]] = []
+    if not run_dir:
+        return turns
+    run_path = Path(run_dir)
+    for p in sorted(run_path.glob("model_code_turn_*.py")):
+        m = _CODE_FILE_RE.search(p.name)
+        if not m:
+            continue
+        turn_idx = int(m.group(1))
+        stdout_p = run_path / f"exec_stdout_turn_{turn_idx}.txt"
+        stderr_p = run_path / f"exec_stderr_turn_{turn_idx}.txt"
+        turns.append({
+            "turn_num": turn_idx,
+            "code": p.read_text(encoding="utf-8"),
+            "stdout": stdout_p.read_text(encoding="utf-8") if stdout_p.is_file() else "",
+            "stderr": stderr_p.read_text(encoding="utf-8") if stderr_p.is_file() else "",
+        })
+    turns.sort(key=lambda t: t["turn_num"])
+    return turns
 
 
 def build_judge_inputs(model_answer: dict[str, Any], ref_trace: dict[str, Any]) -> list[dict[str, Any]]:
@@ -58,24 +70,9 @@ def build_judge_inputs(model_answer: dict[str, Any], ref_trace: dict[str, Any]) 
     question = str(model_answer.get("question") or "")
     gold_answer = str(model_answer.get("gold_answer") or "")
     task_id = str(model_answer.get("task_id", "unknown"))
-    
-    # Extract conversation turns with code
-    conversation = model_answer.get("record", {}).get("conversation", [])
-    turns = []
-    for idx, turn in enumerate(conversation):
-        if isinstance(turn, dict):
-            raw_output = turn.get("raw_model_output", "") or ""
-            code_blocks = extract_code_blocks(raw_output)
-            tool_use = turn.get("tool_use", {})
-            
-            if code_blocks or tool_use:
-                turns.append({
-                    "turn_num": idx + 1,
-                    "code": "\n".join(code_blocks[:2]),  # First 2 code blocks
-                    "tool_call": tool_use.get("name", "") if tool_use else None,
-                    "args": tool_use.get("arguments", {}),
-                })
-    
+
+    turns = load_code_turns(model_answer)
+
     judge_inputs = []
     for turn in turns:
         prompt_text = f"""Task ID: {task_id}
@@ -84,20 +81,20 @@ Gold Answer: {gold_answer}
 
 Model Turn {turn['turn_num']}:
 """
-        if turn['code']:
-            lines = turn['code'].split('\n')[:15]
-            prompt_text += f"```python\n" + "\n".join(lines)
-            if len(turn['code'].split('\n')) > 15:
-                prompt_text += "\n... (truncated)"
-            prompt_text += "\n```\n"
-        
-        if turn['tool_call']:
-            prompt_text += f"\nTool Call: {turn['tool_call']}\nArguments: {turn['args']}"
+        lines = turn['code'].split('\n')[:60]
+        prompt_text += "```python\n" + "\n".join(lines)
+        if len(turn['code'].split('\n')) > 60:
+            prompt_text += "\n... (truncated)"
+        prompt_text += "\n```\n"
+        if turn['stdout'].strip():
+            prompt_text += f"\nExecution stdout (truncated):\n{turn['stdout'][:800]}\n"
+        if turn['stderr'].strip():
+            prompt_text += f"\nExecution stderr (truncated):\n{turn['stderr'][:400]}\n"
         
         prompt_text += """
 Is this turn correct? Judge whether:
 1. The code/logic is appropriate for answering the question
-2. The approach aligns with expected strategy
+2. The code executed successfully and achieved its intended effect
 3. This step would help achieve the gold answer
 
 Respond <correct>yes</correct> or <correct>no</correct>, then <reason>Your reasoning</reason>.
@@ -126,7 +123,8 @@ def run_judge(input_path: Path, output_path: Path, args: argparse.Namespace) -> 
         "--concurrency", str(args.concurrency),
     ]
     if args.base_url:
-        cmd += ["--base-url", args.base_url]
+        suffix = "/responses" if args.judge_api == "openai-responses" else "/chat/completions"
+        cmd += ["--endpoint", args.base_url.rstrip("/") + suffix]
     
     print(f"[judge] Running correctness judge on {output_path}")
     result = subprocess.run(cmd)

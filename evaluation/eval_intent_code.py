@@ -12,7 +12,7 @@ Usage:
         --reference-trace reference_trace.jsonl \
         --judge-model qwen3.5-397b-a17b \
         --judge-api openai-chat \
-        --judge-base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+        --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
         --judge-ak-file dashscope_ak_file.txt
 """
 from __future__ import annotations
@@ -40,36 +40,59 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
+_CODE_FILE_RE = re.compile(r"model_code_turn_(\d+)\.py$")
+
+
+def load_code_turns(model_answer: dict[str, Any]) -> list[tuple[int, str]]:
+    """Load generated code per turn from the run directory (model_code_turn_N.py)."""
+    run_dir = model_answer.get("run_dir")
+    turns: list[tuple[int, str]] = []
+    if run_dir:
+        for p in sorted(Path(run_dir).glob("model_code_turn_*.py")):
+            m = _CODE_FILE_RE.search(p.name)
+            if m:
+                turns.append((int(m.group(1)), p.read_text(encoding="utf-8")))
+    turns.sort(key=lambda t: t[0])
+    return turns
+
+
 def build_judge_input(model_answer: dict[str, Any], ref_trace: dict[str, Any]) -> dict[str, Any]:
     """Build judge input from model answer and reference trace."""
     question = str(model_answer.get("question") or "")
     gold_answer = str(model_answer.get("gold_answer") or "")
     task_id = str(model_answer.get("task_id", "unknown"))
-    
-    # Extract generated code blocks from conversation
-    conversation = model_answer.get("record", {}).get("conversation", [])
-    code_blocks = []
-    for turn in conversation:
-        if isinstance(turn, dict):
-            raw_output = turn.get("raw_model_output", "") or ""
-            # Try to extract code blocks
-            for pattern in [_CODE_BLOCK_PATS]:
-                match = pattern.search(raw_output)
-                if match:
-                    code_blocks.append(match.group(1).strip())
-                    break
-    
+
+    code_turns = load_code_turns(model_answer)
+
+    # Reference trace steps (same annotation format as the tool protocols)
+    ref_steps = []
+    if isinstance(ref_trace, dict):
+        ref_traces = ref_trace.get("traces", [ref_trace])
+        for t in ref_traces:
+            if t.get("task_id") == task_id:
+                for step in t.get("steps", []):
+                    if isinstance(step, dict):
+                        ref_steps.append({
+                            "tool": step.get("tool", step.get("tool_call", "")),
+                            "reason": step.get("reason", step.get("rationale", "")),
+                        })
+                break
+
     prompt_text = f"""Task ID: {task_id}
 Question: {question}
 Gold Answer: {gold_answer}
 
-Model Generated Code ({len(code_blocks)} turns):
+Reference Trace ({len(ref_steps)} steps):
 """
-    for i, code in enumerate(code_blocks, 1):
-        lines = code.split('\n')[:10]  # First 10 lines
-        prompt_text += f"\n### Turn {i}\n"
+    for i, s in enumerate(ref_steps, 1):
+        prompt_text += f"  {i}. Operation: {s['tool']}, Reason: {s['reason']}\n"
+
+    prompt_text += f"\nModel Generated Code ({len(code_turns)} turns):\n"
+    for turn_idx, code in code_turns:
+        lines = code.split('\n')[:40]
+        prompt_text += f"\n### Turn {turn_idx}\n"
         prompt_text += "\n".join(lines)
-        if len(code.split('\n')) > 10:
+        if len(code.split('\n')) > 40:
             prompt_text += "\n... (truncated)\n"
     
     prompt_text += """
@@ -89,13 +112,6 @@ Respond with <score>X</score> where X is 0-3, and <reason>Your reasoning</reason
     }
 
 
-_CODE_BLOCK_PATS = (
-    re.compile(r"<code>(.*?)</code>", re.DOTALL | re.IGNORECASE),
-    re.compile(r"```python(.*?)```", re.DOTALL | re.IGNORECASE),
-    re.compile(r"```(.*?)```", re.DOTALL),
-)
-
-
 def run_judge(input_path: Path, output_path: Path, args: argparse.Namespace) -> None:
     cmd = [
         args.python_bin,
@@ -111,7 +127,8 @@ def run_judge(input_path: Path, output_path: Path, args: argparse.Namespace) -> 
         "--concurrency", str(args.concurrency),
     ]
     if args.base_url:
-        cmd += ["--base-url", args.base_url]
+        suffix = "/responses" if args.judge_api == "openai-responses" else "/chat/completions"
+        cmd += ["--endpoint", args.base_url.rstrip("/") + suffix]
     
     print(f"[judge] Running intent judge on {output_path}")
     result = subprocess.run(cmd)

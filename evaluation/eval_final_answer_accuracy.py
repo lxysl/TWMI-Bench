@@ -10,7 +10,7 @@ Usage:
         --predictions-dir eval_results/atomic \
         --judge-model qwen3.5-397b-a17b \
         --judge-api openai-chat \
-        --judge-base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+        --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
         --judge-ak-file dashscope_ak_file.txt
 """
 from __future__ import annotations
@@ -108,7 +108,8 @@ def run_judge(input_path: Path, output_path: Path, args: argparse.Namespace) -> 
     if args.temperature is not None:
         cmd += ["--temperature", str(args.temperature)]
     if args.base_url:
-        cmd += ["--base-url", args.base_url]
+        suffix = "/responses" if args.judge_api == "openai-responses" else "/chat/completions"
+        cmd += ["--endpoint", args.base_url.rstrip("/") + suffix]
     
     print(f"[judge] Running judge on {output_path}")
     result = subprocess.run(cmd)

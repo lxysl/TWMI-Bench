@@ -16,7 +16,6 @@ AGENTIC_DIR = THIS_DIR.parent
 sys.path.insert(0, str(AGENTIC_DIR))
 
 from cli.registry import (  # noqa: E402
-    DEFAULT_ENV_DIR,
     default_predictions_jsonl,
     default_run_dir,
     default_summary_json,
@@ -64,7 +63,7 @@ def main() -> None:
     if not runs_dir.is_dir():
         raise SystemExit(f"runs_dir not found: {runs_dir}")
 
-    python_bin = os.environ.get("PYTHON_BIN") or f"{DEFAULT_ENV_DIR}/bin/python"
+    python_bin = os.environ.get("PYTHON_BIN") or "python"
     evaluator = AGENTIC_DIR / "evaluate_local_answers.py"
     cmd = [
         python_bin, str(evaluator),

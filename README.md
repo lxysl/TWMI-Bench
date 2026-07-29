@@ -158,7 +158,7 @@ python -m evaluation.eval_intent_code \
     --reference-trace reference_trace.jsonl \
     --judge-model qwen3.5-397b-a17b \
     --judge-api openai-chat \
-    --judge-base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+    --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
     --judge-ak-file dashscope_ak.txt
 ```
 
@@ -186,7 +186,7 @@ python -m evaluation.eval_final_answer_accuracy \
     --predictions-dir eval_results/tool \
     --judge-model qwen3.5-397b-a17b \
     --judge-api openai-chat \
-    --judge-base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+    --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
     --judge-ak-file dashscope_ak.txt \
     --temperature 0.0
 ```
@@ -205,7 +205,7 @@ python -m evaluation.eval_intent \
     --reference-trace reference_trace.jsonl \
     --judge-model qwen3.5-397b-a17b \
     --judge-api openai-chat \
-    --judge-base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+    --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
     --judge-ak-file dashscope_ak.txt
 ```
 
@@ -227,7 +227,7 @@ python -m evaluation.eval_correctness \
     --reference-trace reference_trace.jsonl \
     --judge-model qwen3.5-397b-a17b \
     --judge-api openai-chat \
-    --judge-base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+    --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
     --judge-ak-file dashscope_ak.txt
 ```
 
@@ -238,21 +238,21 @@ Computes step-level micro-accuracy (correct steps / total steps).
 For DashScope API (recommended judge):
 ```bash
 --judge-api openai-chat
---judge-base-url https://dashscope.aliyuncs.com/compatible-mode/v1
+--base-url https://dashscope.aliyuncs.com/compatible-mode/v1
 --judge-ak-file $(cat ~/.config/dashscope_api_key)
 ```
 
 For OpenAI API:
 ```bash
 --judge-api openai-chat
---judge-base-url https://api.openai.com/v1
+--base-url https://api.openai.com/v1
 --judge-ak-file $(cat ~/.config/openai_api_key)
 ```
 
 For Anthropic (Claude-native):
 ```bash
 --judge-api anthropic-messages
---judge-base-url https://api.anthropic.com
+--base-url https://api.anthropic.com
 --judge-ak-file $(cat ~/.config/anthropic_api_key)
 ```
 

@@ -6,12 +6,12 @@ against reference trace steps. Outputs binary scores via LLM-as-a-judge.
 
 Usage:
     python -m evaluation.eval_correctness \
-        --model qwen3.5-397b-a17b --protocol atomic \
-        --predictions-dir eval_results/atomic \
+        --model qwen3.5-397b-a17b --protocol tool \
+        --predictions-dir eval_results/tool \
         --reference-trace reference_trace.jsonl \
         --judge-model qwen3.5-397b-a17b \
         --judge-api openai-chat \
-        --judge-base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
+        --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
         --judge-ak-file dashscope_ak_file.txt
 """
 from __future__ import annotations
@@ -38,26 +38,36 @@ def read_jsonl(path: Path) -> list[dict[str, Any]]:
     return rows
 
 
+EXCLUDED_TOOLS = {"get_image_size", "tool_search"}
+
+
+def load_tool_steps(model_answer: dict[str, Any]) -> list[dict[str, Any]]:
+    """Load per-step tool calls from the run directory's tool_use_list.json."""
+    run_dir = model_answer.get("run_dir")
+    steps: list[dict[str, Any]] = []
+    if run_dir:
+        p = Path(run_dir) / "tool_use_list.json"
+        if p.is_file():
+            for entry in json.loads(p.read_text(encoding="utf-8")):
+                name = entry.get("tool_name", "")
+                if name in EXCLUDED_TOOLS:
+                    continue
+                steps.append({
+                    "step_num": len(steps) + 1,
+                    "tool": name,
+                    "args": entry.get("arguments") or {},
+                    "output": entry.get("output") or {},
+                })
+    return steps
+
+
 def build_judge_inputs(model_answer: dict[str, Any], ref_trace: dict[str, Any]) -> list[dict[str, Any]]:
     """Build judge input for each tool call step."""
     question = str(model_answer.get("question") or "")
     gold_answer = str(model_answer.get("gold_answer") or "")
     task_id = str(model_answer.get("task_id", "unknown"))
-    
-    # Extract conversation/tool calls from model answer
-    conversation = model_answer.get("record", {}).get("conversation", [])
-    model_steps = []
-    for i, turn in enumerate(conversation):
-        if isinstance(turn, dict):
-            tool_use = turn.get("tool_use", {})
-            if tool_use:
-                model_steps.append({
-                    "step_num": i + 1,
-                    "tool": tool_use.get("name", ""),
-                    "args": tool_use.get("arguments", {}),
-                    "input_image": None,  # Would need images
-                    "output_images": [],
-                })
+
+    model_steps = load_tool_steps(model_answer)
     
     # Reference trace steps
     ref_steps = []
@@ -74,21 +84,25 @@ def build_judge_inputs(model_answer: dict[str, Any], ref_trace: dict[str, Any]) 
                         })
                 break
     
+    ref_summary = "\n".join(
+        f"  {s['step_num']}. Tool: {s['tool']}, Reason: {s['reason']}" for s in ref_steps
+    ) or "  (no reference trace available)"
+
     judge_inputs = []
     for model_step in model_steps:
-        # Find corresponding reference step (same step number if exists)
-        ref_step = next((s for s in ref_steps if s["step_num"] == model_step["step_num"]), None)
-        
+        step_output = json.dumps(model_step.get("output", {}), ensure_ascii=False)[:500]
         prompt_text = f"""Task ID: {task_id}
 Question: {question}
 Gold Answer: {gold_answer}
 
-Reference Step {model_step['step_num']}: Tool={ref_step['tool']}, Reason={ref_step['reason'] if ref_step else 'N/A'}
+Reference Trace:
+{ref_summary}
 
 Model Step {model_step['step_num']}: Tool={model_step['tool']}, Args={model_step['args']}
+Step Output: {step_output}
 
 Is this tool call correct? Judge whether:
-1. The tool chosen is appropriate given the reference strategy
+1. The tool call executed successfully and achieved its intended effect
 2. The arguments are reasonable
 3. This step would help achieve the gold answer
 
@@ -118,7 +132,8 @@ def run_judge(input_path: Path, output_path: Path, args: argparse.Namespace) -> 
         "--concurrency", str(args.concurrency),
     ]
     if args.base_url:
-        cmd += ["--base-url", args.base_url]
+        suffix = "/responses" if args.judge_api == "openai-responses" else "/chat/completions"
+        cmd += ["--endpoint", args.base_url.rstrip("/") + suffix]
     
     print(f"[judge] Running correctness judge on {output_path}")
     result = subprocess.run(cmd)
@@ -206,7 +221,7 @@ def write_json(path: Path, payload: dict[str, Any]) -> None:
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--model", required=True)
-    ap.add_argument("--protocol", required=True, choices=["atomic", "tool_search"])
+    ap.add_argument("--protocol", required=True, choices=["tool", "tool_search"])
     ap.add_argument("--predictions-dir", type=Path, required=True)
     ap.add_argument("--predict", type=str, help="Prediction filename pattern")
     ap.add_argument("--reference-trace", type=Path, required=True)

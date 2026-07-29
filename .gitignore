@@ -64,3 +64,6 @@ my-doc/
 nebula_cluster*.json
 nebula_infer*.py
 nebulactl*.sh
+__pycache__/
+evaluation/results/
+eval_results/
