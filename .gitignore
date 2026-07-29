@@ -1,0 +1,66 @@
+# Compiled Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+
+# Virtual environments
+venv/
+env/
+.env/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Evaluation outputs
+eval_results/
+results/
+logs/
+trace_results/
+
+# Local config (should NOT be committed)
+configs/api.json
+configs/.env
+
+# Temporary files
+tmp/
+*.tmp
+*.bak
+
+# Jupyter notebooks
+*.ipynb
+
+# API keys (always keep out of git!)
+*.ak
+dashscope_ak.txt
+openai_ak.txt
+anthropic_ak.txt
+gemini_ak.txt
+
+# Model downloads (large files, download separately)
+models/Thyme-RL/
+models/DeepEyesV2*/
+models/*/*.bin
+models/*/*.safetensors
+models/*/*.ckpt
+
+# Benchmark data (large datasets, user-provided)
+benchmarks/UHD-4K/
+benchmarks/MME-RealWorld/
+data/
+
+# My docs / private notes
+my-doc/
+
+# Nebula cluster configs (internal only)
+nebula_cluster*.json
+nebula_infer*.py
+nebulactl*.sh

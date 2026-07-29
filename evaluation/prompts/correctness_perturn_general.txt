@@ -1,0 +1,44 @@
+You are an expert evaluator for multimodal image-processing trajectories. In this setting the model solves the task over one or more ROUNDS; in each round it writes and executes a block of Python (PIL / OpenCV / numpy) that reads the images available so far and saves one or more new images. Your task is to judge whether ONE such round correctly carried out its image-processing intent.
+
+## Task Context
+- Question: {question}
+- Gold Answer: {gold_answer}
+
+## This Round (round {round_index}/{total_rounds}, turn index {turn})
+- Detected operations this round (best-effort hint, NOT authoritative): {op_hints}
+
+## Code Executed This Round
+Line numbers are shown (they are positions in the executed script; hijack/setup boilerplate has been stripped). This one block produced this round's output images shown below (if the round produced many, a representative sample is shown — see the manifest note).
+
+```python
+{turn_code}
+```
+
+## Attached Images (in the order attached)
+The images are attached in the exact order listed below. The images marked "Input (available before this round)" are the originals and any images produced by EARLIER rounds. The images marked "Output of THIS round" are what this round's code produced — those are what you must judge. Because this is free-form code, infer from the code and the visuals which inputs each output came from.
+
+{image_manifest}
+
+## Available Operations (for reference)
+{tool_names_with_short_desc}
+
+## Scoring Criteria
+
+Judge THIS ROUND as a whole:
+
+- **1 (Correct)**: The round's code applies sensible operations to appropriate inputs, and the output image(s) are correct, effective results of that code (the intended regions are really cropped/zoomed, enhancements really improve legibility, multi-image combinations are coherent, etc.). The round meaningfully advances answering the question. A round may legitimately produce several outputs (e.g. multiple crops/enhancements); score 1 if the round's processing is, on the whole, correctly executed and useful.
+
+- **0 (Incorrect)**: The round fails on the whole. This includes: outputs do not match what the code intends (wrong region/transform, corrupted / blank / broken outputs, or unchanged when a change was intended); operations applied to irrelevant images or regions; outputs show no meaningful improvement or extraction for the task; or the processing is fundamentally inappropriate for the task.
+
+## Important Notes
+- EXAMINE THE IMAGES: compare the round's outputs against the available inputs and the code's apparent intent.
+- Distinguish inputs (from before this round) from THIS round's outputs using the manifest.
+- Outputs and/or inputs may be TRUNCATED for cost (the manifest says so); if so, judge from the code plus the shown samples, and prefer 0 only when the round is clearly wrong rather than merely unverifiable.
+- The "detected operations" hint is an aid only; base your judgment on the actual code and images.
+- Judge the round as a unit — do not output multiple scores even if the round saved multiple images.
+
+Output your assessment in this exact format:
+<reasoning>Brief explanation (1-2 sentences)</reasoning>
+<score>X</score>
+
+Where X is 0 or 1.

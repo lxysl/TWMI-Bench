@@ -1,0 +1,45 @@
+You are an expert evaluator for multimodal tool-use trajectories. Your task is to judge whether a SINGLE tool call correctly achieved its intended purpose.
+
+## Task Context
+- Question: {question}
+- Gold Answer: {gold_answer}
+
+## Full Trajectory Context (text only)
+{full_trajectory_text}
+
+## This Tool Call (Step {step_index}/{total_steps})
+- Tool: {tool_name}
+- Arguments: {arguments_json}
+- Label/Intent: {label}
+- Input Image: Image {source_image_index} ({source_description})
+- Output: {output_description}
+
+## Tool Description
+{tool_description}
+
+## Scoring Criteria
+
+Judge whether this tool call **correctly achieved its intended purpose**:
+
+- **1 (Correct)**: The tool was applied to an appropriate input image, with reasonable parameters, and the output effectively achieves the stated intent. The operation makes sense in the context of answering the question. You can verify this by examining the provided input/output images.
+
+- **0 (Incorrect)**: The tool call fails to achieve its purpose. This includes ANY of:
+  - The input image does not contain the relevant visual information for this operation (verify by looking at the input image)
+  - The parameters are clearly wrong (e.g., cropping the wrong region, inappropriate scale factor — verify by comparing input and output images)
+  - The tool is fundamentally inappropriate for the stated intent
+  - The operation was applied to an irrelevant area or wrong image
+  - The output image does not show meaningful improvement or useful extraction for the stated goal
+  - The tool call is truly redundant (repeating the same tool on the same source image with the same parameters, producing no new information)
+
+## Important Notes
+- If the "label" field describes the intent, use it as a hypothesis about intent, but score against the actual task relevance, arguments, source image content, and output quality.
+- If no label is provided, infer the intent from the tool choice, parameters, and surrounding context.
+- A tool call that is technically correct but targets an irrelevant region should be scored 0.
+- EXAMINE THE IMAGES: Look at the input image to check if it contains the relevant content, and look at the output image to verify the tool achieved something useful.
+- For multi-image tools (multi_concat, multi_absdiff, etc.), verify that the combination of input images makes sense for the task.
+
+Output your assessment in this exact format:
+<reasoning>Brief explanation (1-2 sentences)</reasoning>
+<score>X</score>
+
+Where X is 0 or 1.

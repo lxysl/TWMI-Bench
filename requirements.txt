@@ -1,0 +1,23 @@
+# ---------------------------------------------------------------------------
+# Existing deps (API runners / local tool server). Kept as-is.
+# ---------------------------------------------------------------------------
+openai>=1.46.1
+pillow>=10.0.0
+numpy>=1.24.0,<2
+matplotlib>=3.8.0
+requests>=2.31.0
+fastapi>=0.110.0
+uvicorn>=0.27.0
+python-multipart>=0.0.9
+
+# ---------------------------------------------------------------------------
+# Local model inference dependencies (thyme / deepeyes). Install as needed.
+# PyTorch and CUDA should be provided by your environment.
+# ---------------------------------------------------------------------------
+transformers==5.5.4
+qwen-vl-utils==0.0.14
+accelerate==1.13.0
+opencv-python-headless==4.13.0.92
+scikit-image
+scipy==1.15.3
+einops==0.8.2

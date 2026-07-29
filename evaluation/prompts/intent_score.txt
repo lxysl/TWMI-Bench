@@ -1,0 +1,41 @@
+You are an expert evaluator for multimodal tool-use trajectories. Your task is to assess whether a model's tool-calling intent is reasonable and aligned with the task requirements.
+
+## Task Information
+- Question: {question}
+- Gold Answer: {gold_answer}
+
+## Reference Trace (Human Expert Annotation)
+{reference_trace_formatted}
+
+## Model's Actual Tool-Use Trajectory
+{model_trace_formatted}
+
+## Available Tools (Simplified)
+{tool_names_with_short_desc}
+
+## Scoring Rubric
+
+Rate the model's overall tool-calling INTENT on a 0-3 scale:
+
+- **3 (Excellent)**: The model's tool calls are highly aligned with the task requirements. The intent behind each call clearly serves the goal of acquiring critical visual evidence needed to answer the question. The overall strategy is sound even if it differs from the reference trace.
+
+- **2 (Good)**: The overall approach is reasonable, but there are minor issues — e.g., missed non-critical operations, included some unnecessary calls, or used a slightly suboptimal tool choice. The general direction is correct.
+
+- **1 (Partial)**: The intent is partially aligned but significantly deficient — e.g., only addressed part of what's needed, major gaps in coverage, or the chosen tools don't effectively serve the task goal.
+
+- **0 (Poor)**: The tool calls are completely unreasonable — they don't serve the task at all, or the model made no meaningful tool calls despite clearly needing visual enhancement.
+
+## Important Notes
+- Judge the INTENT (what the model was trying to achieve), not just whether it matches the reference trace exactly.
+- Refer to the notes in the reference trajectory annotated by human experts, which may indicate certain equivalent operations or situations where the order can be swapped. In such cases, the model's actual trajectory may differ from the reference trajectory annotated by human experts as appropriate.
+- A different but equally valid strategy should score 3 if it effectively serves the task.
+- Focus on whether the tools chosen and regions targeted make sense for answering the question. You can refer to the provided original input images to verify whether targeted regions are relevant.
+- Do NOT penalize the model for using different tools than the reference if the alternative approach is equally valid.
+- Consider the reference trace as ONE valid expert strategy, not THE only valid approach.
+- The reference trace describes what operations a human expert considered necessary. The model may achieve the same goal via alternative tools or different region selections.
+
+Output your assessment in this exact format:
+<reasoning>Brief explanation of your assessment (2-3 sentences)</reasoning>
+<score>X</score>
+
+Where X is 0, 1, 2, or 3.
