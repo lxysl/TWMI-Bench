@@ -196,11 +196,7 @@ def make_openai_client(
     if base_url:
         os.environ["OPENAI_BASE_URL"] = base_url
 
-    # Some OpenAI-compatible gateways reject the SDK's default User-Agent;
-    # allow overriding it via env when needed.
-    user_agent = os.environ.get("OPENAI_USER_AGENT")
-    default_headers = {"User-Agent": user_agent} if user_agent else None
-    return OpenAI(api_key=api_key, base_url=base_url, default_headers=default_headers)
+    return OpenAI(api_key=api_key, base_url=base_url)
 
 def safe_name(s: str, max_len: int = 80) -> str:
     """Make a filesystem-friendly short name."""
