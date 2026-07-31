@@ -6,7 +6,7 @@ that can be appended verbatim to a user message. Do not run str.format on these
 strings; they use single curly braces and would raise KeyError under .format.
 
 Source of truth: assembled from the system prompt in
-atomic/run_atomic_tools_deepeyes.py (Theme H2 of overall_restoration_plan.md).
+tool/run_tool_deepeyes.py (Theme H2 of overall_restoration_plan.md).
 """
 
 from typing import Dict

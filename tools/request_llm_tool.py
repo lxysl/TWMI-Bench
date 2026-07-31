@@ -99,7 +99,7 @@ class Sample:
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Batch request ideaLAB/OpenAI/Gemini-style APIs with JSONL input."
+        description="Batch request OpenAI or Gemini APIs with JSONL input."
     )
     parser.add_argument("--input-jsonl", required=True, help="Input JSONL path")
     parser.add_argument("--output-jsonl", required=True, help="Output JSONL path")
@@ -223,10 +223,18 @@ def read_ak(args: argparse.Namespace) -> str:
         return args.ak.strip()
     if args.ak_file:
         return Path(args.ak_file).read_text(encoding="utf-8").strip()
-    env_ak = os.getenv("IDEALAB_AK")
-    if env_ak:
-        return env_ak.strip()
-    raise SystemExit("Missing AK. Provide --ak or --ak-file or IDEALAB_AK.")
+    env_names = (
+        ("GEMINI_API_KEY", "GOOGLE_API_KEY")
+        if args.api == "gemini-generate"
+        else ("OPENAI_API_KEY",)
+    )
+    for env_name in env_names:
+        env_ak = os.getenv(env_name)
+        if env_ak:
+            return env_ak.strip()
+    raise SystemExit(
+        "Missing API key. Provide --ak or --ak-file, or set " + " / ".join(env_names) + "."
+    )
 
 
 def read_extra_body(args: argparse.Namespace) -> dict[str, Any]:

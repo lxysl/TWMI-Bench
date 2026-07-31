@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-DeepEyes Local Model Runner for Atomic Tools Mode
-Adapted from run_atomic_tools_openai.py to use local DeepEyes model
+Thyme Local Model Runner for Tool Search Mode
 """
 
 from __future__ import annotations
@@ -149,7 +148,7 @@ def _has_direct_answer_attempt(text: str) -> bool:
     return True
 
 
-COMPACT_DEEPEYES_SYSTEM_PROMPT_TEMPLATE = r'''You are a multimodal reasoning agent that solves visual questions step by step.
+COMPACT_THYME_SYSTEM_PROMPT_TEMPLATE = r'''You are a multimodal reasoning agent that solves visual questions step by step.
 
 You start with a compact callable tool set:
 - tool_search: search for specialized image tools and make returned tools callable in later turns.
@@ -350,7 +349,7 @@ def build_system_prompt(original_image_count: int) -> str:
     second_generated_image_index = original_image_count + 2
     third_generated_image_index = original_image_count + 3
 
-    return COMPACT_DEEPEYES_SYSTEM_PROMPT_TEMPLATE.format(
+    return COMPACT_THYME_SYSTEM_PROMPT_TEMPLATE.format(
         last_original_image_index=last_original_image_index,
         first_generated_image_index=first_generated_image_index,
         second_generated_image_index=second_generated_image_index,
@@ -390,15 +389,15 @@ def _activate_search_results(
 
 
 # ============================================================================
-# DeepEyes Model Wrapper (OpenAI-compatible interface)
+# Thyme Model Wrapper (OpenAI-compatible interface)
 # ============================================================================
 
-class DeepEyesModelWrapper:
-    """Wrapper for DeepEyes model to provide OpenAI-compatible interface"""
+class ThymeModelWrapper:
+    """Wrapper for Thyme model to provide OpenAI-compatible interface"""
     
     def __init__(self, model_path: str, device: str = "cuda"):
-        """Initialize DeepEyes model"""
-        print(f"Loading DeepEyes model from {model_path}...")
+        """Initialize Thyme model"""
+        print(f"Loading Thyme model from {model_path}...")
         
         # Load processor
         self.processor = AutoProcessor.from_pretrained(
@@ -416,7 +415,7 @@ class DeepEyesModelWrapper:
         
         self.model.eval()
         self.device = device
-        print(f"DeepEyes model loaded successfully! (using {MODEL_CLASS.__name__})")
+        print(f"Thyme model loaded successfully! (using {MODEL_CLASS.__name__})")
     
     def chat_completions_create(
         self,
@@ -543,10 +542,10 @@ class DeepEyesModelWrapper:
         return Response(generated_text)
 
 
-class DeepEyesClient:
-    """OpenAI-compatible client wrapper for DeepEyes model"""
+class ThymeClient:
+    """OpenAI-compatible client wrapper for Thyme model"""
     
-    def __init__(self, model_wrapper: DeepEyesModelWrapper):
+    def __init__(self, model_wrapper: ThymeModelWrapper):
         self.model_wrapper = model_wrapper
         self.chat = self
         self.completions = self
@@ -556,10 +555,10 @@ class DeepEyesClient:
         return self.model_wrapper.chat_completions_create(**kwargs)
 
 
-def make_deepeyes_client(model_path: str, device: str = "cuda") -> DeepEyesClient:
-    """Create a DeepEyes client with OpenAI-compatible interface"""
-    wrapper = DeepEyesModelWrapper(model_path, device)
-    return DeepEyesClient(wrapper)
+def make_thyme_client(model_path: str, device: str = "cuda") -> ThymeClient:
+    """Create a Thyme client with OpenAI-compatible interface"""
+    wrapper = ThymeModelWrapper(model_path, device)
+    return ThymeClient(wrapper)
 
 
 def parse_tool_log(text: str) -> Tuple[List[Dict[str, Any]], List[str]]:
@@ -617,7 +616,7 @@ def run_one(
     image_quality: int = 95,
     image_max_size_mb: float = 3.5,
 ) -> Dict[str, Any]:
-    """Run atomic tools mode for one task with multi-turn conversation."""
+    """Run tool-search mode for one task with multi-turn conversation."""
     
     task_cfg = read_json(task_json)
     img_path_result = resolve_image_path(task_json, task_cfg, dataset_root, images_dir)
@@ -696,7 +695,7 @@ def run_one(
         conversation_history.append({"role": "user", "content": f"[System request] {prompt_text}"})
 
     for turn in range(max_rounds):
-        # Call DeepEyes model
+        # Call Thyme model
         resp = client.chat.completions.create(
             model=model,
             messages=messages,
@@ -990,8 +989,8 @@ def run_one(
     run_meta = {
         "task_id": task_cfg.get("task_id", ""),
         "task_file": str(task_json.resolve()),
-        "mode": "atomic",
-        "driver": "deepeyes",
+        "mode": "tool_search",
+        "driver": "thyme",
         "model": model,
         "temperature": temperature,
         "usage": usage,
@@ -1029,8 +1028,8 @@ def main():
     ap.add_argument("--task_dir", type=str, default="")
     ap.add_argument("--dataset_root", type=str, default="")
     ap.add_argument("--images_dir", type=str, default="")
-    ap.add_argument("--out_dir", type=str, default="", help="Output directory. Default: runs/atomic/deepeyes")
-    ap.add_argument("--model_path", type=str, required=True, help="Path to DeepEyes model")
+    ap.add_argument("--out_dir", type=str, default="", help="Output directory. Default: runs/tool_search/thyme")
+    ap.add_argument("--model_path", type=str, required=True, help="Path to Thyme model")
     ap.add_argument("--temperature", type=float, default=0.0)
     
     # Multi-turn settings
@@ -1053,8 +1052,8 @@ def main():
 
     args = ap.parse_args()
 
-    # Create DeepEyes client
-    client = make_deepeyes_client(args.model_path)
+    # Create Thyme client
+    client = make_thyme_client(args.model_path)
 
     tasks: List[Path] = []
     if args.task_json:
@@ -1074,8 +1073,8 @@ def main():
     if args.out_dir:
         out_dir = Path(args.out_dir)
     else:
-        out_dir = Path("runs/atomic/deepeyes")
-
+        out_dir = Path("runs/tool_search/thyme")
+    
     # Apply sharding
     if args.num_shards > 1:
         total = len(tasks)

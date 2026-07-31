@@ -1,70 +1,51 @@
-# Compiled Python
+# Python caches and build products
 __pycache__/
 *.py[cod]
 *$py.class
 *.so
+.pytest_cache/
+.mypy_cache/
 
-# Virtual environments
+# Environments and editors
+.venv/
 venv/
 env/
+.env
 .env/
-
-# IDE
+.env.*
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
 
-# OS files
+# OS metadata
 .DS_Store
 Thumbs.db
 
-# Evaluation outputs
+# Generated runs and temporary files
 eval_results/
-results/
+evaluation/results/
 logs/
 trace_results/
-
-# Local config (should NOT be committed)
-configs/api.json
-configs/.env
-
-# Temporary files
+runs/
 tmp/
 *.tmp
 *.bak
 
-# Jupyter notebooks
-*.ipynb
-
-# API keys (always keep out of git!)
+# Local configuration and secrets
+configs/api.json
+configs/.env
 *.ak
-dashscope_ak.txt
-openai_ak.txt
-anthropic_ak.txt
-gemini_ak.txt
+*_ak.txt
+*.key
 
-# Model downloads (large files, download separately)
-models/Thyme-RL/
-models/DeepEyesV2*/
-models/*/*.bin
-models/*/*.safetensors
-models/*/*.ckpt
-
-# Benchmark data (large datasets, user-provided)
-benchmarks/UHD-4K/
-benchmarks/MME-RealWorld/
+# Local models and user-provided data
+models/*
+!models/.gitkeep
+benchmarks/
+results/
 data/
 
-# My docs / private notes
-my-doc/
-
-# Nebula cluster configs (internal only)
-nebula_cluster*.json
-nebula_infer*.py
-nebulactl*.sh
-__pycache__/
-evaluation/results/
-eval_results/
-
+# Local notebooks
+*.ipynb

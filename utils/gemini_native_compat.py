@@ -704,7 +704,6 @@ class _GeminiClient:
                 "Authorization": f"Bearer {self.api_key}",
                 "Content-Type": "application/json",
                 "Accept": "application/json",
-                "User-Agent": "agentic-mme-gemini-native/1.0",
             },
             method="POST",
         )
@@ -770,7 +769,7 @@ def make_gemini_client(
         ak_path = Path(ak_file).expanduser()
         if ak_path.is_file():
             api_key = ak_path.read_text(encoding="utf-8").strip()
-    if not api_key:
+    if not api_key and DEFAULT_GEMINI_AK_FILE:
         default_ak = Path(DEFAULT_GEMINI_AK_FILE)
         if default_ak.is_file():
             api_key = default_ak.read_text(encoding="utf-8").strip()
@@ -780,8 +779,8 @@ def make_gemini_client(
 
     if not api_key:
         raise RuntimeError(
-            "Missing Gemini API key. Provide --api_key / --api_config / --ak_file "
-            f"or create {DEFAULT_GEMINI_AK_FILE}."
+            "Missing Gemini API key. Provide --api_key, --api_config, or --ak_file, "
+            "or set GEMINI_API_KEY or GOOGLE_API_KEY."
         )
 
     os.environ["GEMINI_BASE_URL"] = base_url

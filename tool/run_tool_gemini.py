@@ -12,6 +12,7 @@ import traceback
 from datetime import datetime, timezone
 from pathlib import Path
 sys.path.insert(0, str((Path(__file__).parent.parent / "utils")))
+
 from typing import Any, Dict, List, Optional, Tuple
 
 # Add parent directory to Python path
@@ -25,14 +26,10 @@ from atomic_tool_registry import (
     get_image_tool_names,
     sanitize_anyof_for_moonshot,
 )
-from common_utils import ensure_dir, read_json, write_json, image_to_data_url, make_openai_client, utc_ts, get_native_image_params
+from common_utils import ensure_dir, read_json, write_json, image_to_data_url, utc_ts, get_native_image_params
 from dataset_utils import resolve_dataset_root, resolve_image_path
-from openai_cost_utils import (
-    NewAPICostTracker,
-    add_usage,
-    build_chat_completion_kwargs,
-    summarize_cost,
-)
+from gemini_native_compat import DEFAULT_GEMINI_AK_FILE, DEFAULT_GEMINI_BASE_URL, make_gemini_client
+from openai_utils import add_usage, build_chat_completion_kwargs
 
 IMAGE_TOOLS = set(get_image_tool_names())
 
@@ -121,6 +118,37 @@ _DIRECT_ACTION_CUE_RE = re.compile(
     r"\b(?:use|using|inspect|inspection|analy[sz]e|crop|zoom|resize|rotate|flip|search|tool(?:_search)?|need\s+to|let\s+me|first|next|then|observe|call)\b",
     re.IGNORECASE,
 )
+
+
+def _is_retryable_api_error(e: Exception) -> bool:
+    error_str = str(e)
+    type_name = str(type(e).__name__)
+    hard_failure_tokens = (
+        "无可用渠道",
+        "无可用模型",
+        "no available channel",
+        "no channel available",
+        "model not available",
+    )
+    if any(token in error_str.lower() for token in hard_failure_tokens):
+        return False
+    status = getattr(e, "status_code", None) or getattr(e, "status", None)
+    if status in {429, 502, 503, 504}:
+        return True
+    retry_tokens = (
+        "429",
+        "502",
+        "503",
+        "504",
+        "RateLimitError",
+        "Timeout",
+        "timeout",
+        "APIConnectionError",
+        "connection",
+        "Connection",
+        "temporarily unavailable",
+    )
+    return any(token in error_str or token in type_name for token in retry_tokens)
 
 
 def normalize_model_output_text(text: str) -> Tuple[str, List[str], Dict[str, Any]]:
@@ -219,9 +247,8 @@ def run_one(
     max_image_pixels: int = 2048 * 2048,
     image_quality: int = 95,
     image_max_size_mb: float = 3.5,
-    reasoning_effort: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Run atomic tools mode for one task with multi-turn conversation."""
+    """Run tool mode for one task with multi-turn conversation."""
     
     task_cfg = read_json(task_json)
     img_path_result = resolve_image_path(task_json, task_cfg, dataset_root, images_dir)
@@ -283,8 +310,6 @@ def run_one(
 
     tool_use_list: List[Dict[str, Any]] = []
     usage = {"api_calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-    cost_tracker = NewAPICostTracker.from_env(model=model)
-    api_request_costs: List[Dict[str, Any]] = []
     tool_calls_total = 0
     final_answer = ""
     all_warnings: List[str] = []
@@ -306,20 +331,10 @@ def run_one(
         messages.append({"role": "user", "content": prompt_text})
         conversation_history.append({"role": "user", "content": f"[System request] {prompt_text}"})
 
-    def _chat_completion(label: str, **api_kwargs: Any) -> Any:
-        started_at = time.time()
+    def _chat_completion(_label: str, **api_kwargs: Any) -> Any:
         resp = client.chat.completions.create(**api_kwargs)
-        ended_at = time.time()
         usage["api_calls"] += 1
         add_usage(usage, resp)
-        api_request_costs.append(
-            cost_tracker.record_chat_completion(
-                resp=resp,
-                started_at=started_at,
-                ended_at=ended_at,
-                label=label,
-            )
-        )
         return resp
 
     for turn in range(max_rounds):
@@ -328,7 +343,6 @@ def run_one(
             messages=messages,
             temperature=temperature,
             max_completion_tokens=4000,
-            reasoning_effort=reasoning_effort,
         )
         if not tool_budget_exhausted and not force_final_answer_mode:
             api_kwargs["tools"] = tools
@@ -552,7 +566,6 @@ def run_one(
                     messages=messages,
                     temperature=temperature,
                     max_completion_tokens=4000,
-                    reasoning_effort=reasoning_effort,
                 ),
             )
 
@@ -597,14 +610,11 @@ def run_one(
     run_meta = {
         "task_id": task_cfg.get("task_id", ""),
         "task_file": str(task_json.resolve()),
-        "mode": "atomic",
+        "mode": "tool",
         "driver": "tools",
         "model": model,
         "temperature": temperature,
-        "reasoning_effort": reasoning_effort,
         "usage": usage,
-        "api_request_costs": api_request_costs,
-        "cost_summary": summarize_cost(api_request_costs),
         "effective_tool_calls": len(tool_use_list),
         "total_images": len(state.images),
         "paths": {
@@ -629,15 +639,9 @@ def main():
     ap.add_argument("--task_dir", type=str, default="")
     ap.add_argument("--dataset_root", type=str, default="")
     ap.add_argument("--images_dir", type=str, default="")
-    ap.add_argument("--out_dir", type=str, default="", help="Output directory. Default: runs/atomic/{model_name}")
+    ap.add_argument("--out_dir", type=str, default="", help="Output directory. Default: runs/tool/{model_name}")
     ap.add_argument("--model", type=str, default="gpt-4o-mini")
     ap.add_argument("--temperature", type=float, default=0.0)
-    ap.add_argument(
-        "--reasoning_effort",
-        choices=("none", "low", "medium", "high", "xhigh", "api-default"),
-        default="high",
-        help="Reasoning effort for OpenAI-compatible reasoning models.",
-    )
     
     # Multi-turn settings
     ap.add_argument("--max_rounds", type=int, default=15, help="Max model turns")
@@ -649,9 +653,9 @@ def main():
 
     # API config
     ap.add_argument("--api_key", type=str, default="")
-    ap.add_argument("--base_url", type=str, default="")
+    ap.add_argument("--base_url", type=str, default=DEFAULT_GEMINI_BASE_URL)
     ap.add_argument("--api_config", type=str, default="")
-
+    ap.add_argument("--ak_file", type=str, default=DEFAULT_GEMINI_AK_FILE)
     # Image settings
     ap.add_argument("--max_image_pixels", type=int, default=8192*8192)
     ap.add_argument("--image_quality", type=int, default=95)
@@ -664,11 +668,11 @@ def main():
     ap.add_argument("--max_tasks", type=int, default=0, help="Max tasks to process (0 = unlimited)")
 
     args = ap.parse_args()
-
-    client = make_openai_client(
+    client = make_gemini_client(
         api_key=args.api_key or None,
         base_url=args.base_url or None,
         api_config=Path(args.api_config) if args.api_config else None,
+        ak_file=args.ak_file or None,
     )
 
     tasks: List[Path] = []
@@ -691,7 +695,7 @@ def main():
     else:
         # Sanitize model name for directory (replace / with _)
         model_name = args.model.replace("/", "_").replace(":", "_")
-        out_dir = Path(f"runs/atomic/{model_name}")
+        out_dir = Path(f"runs/tool/{model_name}")
     
     # Apply sharding if specified (contiguous blocks, not interleaved)
     if args.num_shards > 1:
@@ -744,7 +748,6 @@ def main():
                         max_image_pixels=args.max_image_pixels,
                         image_quality=args.image_quality,
                         image_max_size_mb=args.image_max_size_mb,
-                        reasoning_effort=args.reasoning_effort,
                     )
                     all_meta.append(m)
                     processed += 1
@@ -752,13 +755,13 @@ def main():
                     break
                 except Exception as e:
                     error_str = str(e)
-                    if "429" in error_str or "RateLimitError" in str(type(e).__name__):
+                    if _is_retryable_api_error(e):
                         if attempt < args.max_retries - 1:
                             wait_time = 5 * (2 ** attempt)
-                            print(f"[RATE LIMIT] {t.name}: Waiting {wait_time}s before retry {attempt + 1}/{args.max_retries}...")
+                            print(f"[API RETRY] {t.name}: Waiting {wait_time}s before retry {attempt + 1}/{args.max_retries}...")
                             time.sleep(wait_time)
                         else:
-                            print(f"[ERR] {t}: Rate limit exceeded after {args.max_retries} retries")
+                            print(f"[ERR] {t}: API retry budget exhausted after {args.max_retries} retries")
                             raise
                     else:
                         raise

@@ -21,28 +21,35 @@ from PIL import Image
 
 from atomic_tool_registry import (
     AtomicState,
-    build_atomic_tools_schema,
     execute_tool_call,
     get_image_tool_names,
     sanitize_anyof_for_moonshot,
 )
+from atomic_toolbox_multi import MultiToolInputError
+from atomic_toolbox_tool_search import (
+    TOOL_SEARCH_NAME,
+    build_default_atomic_tools_schema,
+    get_default_tool_names,
+    get_tool_schema_by_name,
+    search_atomic_tools,
+)
 from common_utils import ensure_dir, read_json, write_json, image_to_data_url, utc_ts, get_native_image_params
 from dataset_utils import resolve_dataset_root, resolve_image_path
-from gemini_native_compat import DEFAULT_GEMINI_AK_FILE, DEFAULT_GEMINI_BASE_URL, make_gemini_client
-from openai_cost_utils import (
-    NewAPICostTracker,
-    add_usage,
-    build_chat_completion_kwargs,
-    summarize_cost,
-)
+from openai_utils import add_usage, build_chat_completion_kwargs
+from openai_responses_compat import make_openai_responses_client
 
 IMAGE_TOOLS = set(get_image_tool_names())
+DEFAULT_TOOL_NAMES = get_default_tool_names()
+DEFAULT_TOOL_NAME_SET = set(DEFAULT_TOOL_NAMES)
 
 SYSTEM_PROMPT_TEMPLATE = """You are a multimodal reasoning agent that solves visual questions step by step.
 
 You have access to:
-1. **Single Image tools**: colorspace_gray, colorspace_hsv, colorspace_lab, resize, rotate, translate, flip, blur, threshold, morphology, gradients, canny, pyramid, contours, draw_line, contour_area, arc_length, approx_poly, histogram, dft, template_match, hough_lines, hough_circles, watershed, distance_transform, peak_local_max, grabcut, features, denoise, inpaint, inrange_color, crop, zoom_in, floodfill, connected_components_with_stats, convertscaleabs, draw_circle, draw_grid, autocontrast, sharpen, invert, get_image_size
-2. **Multi Image tools**: multi_arithmetic, multi_absdiff, multi_reduce, multi_bitwise, multi_copyto, multi_addweighted, multi_blendlinear, multi_seamless_clone, multi_concat, multi_find_homography, multi_estimate_affine, multi_ecc_align, multi_phase_correlate, multi_stitcher, multi_optical_flow, multi_background_subtraction, multi_template_match, multi_feature_describe, multi_descriptor_match, multi_stereo_disparity
+1. **Default callable tools**: tool_search, get_image_size, crop, zoom_in, resize, rotate, flip, autocontrast, sharpen, multi_concat, multi_absdiff
+   (You may still call tool_search to look up usage of any default tool, but their schemas are already loaded, so additional searching is usually unnecessary unless you are unsure how to use them.)
+2. **Specialized image tools**: not loaded initially. Call tool_search with a short query such as "edge detection", "compare two images", "count objects", "threshold text", or "align images" to discover the relevant tools. Only tools returned by tool_search become callable in later turns.
+
+There is no generic `count` tool or `count` namespace. If you need counting, search for tools related to connected components, contours, Hough circles/lines, or grid-based localization instead.
 
 ## Image Management
 
@@ -79,7 +86,7 @@ For each step:
    - Use the right image_index for each tool
 
 4. **Crop / zoom_in coordinates (absolute pixels)**:
-   - param MUST be {{"x1": ..., "y1": ..., "x2": ..., "y2": ...}}
+   - param MUST be {{"x1": ..., "y1": ..., "x2": ..., "y2": ...}}.
    - These are absolute pixel coordinates in the source image's pixel grid.
      (x1, y1) is the inclusive top-left corner; (x2, y2) is the exclusive bottom-right corner.
    - Constraints: 0 <= x1 < x2 <= image_width, 0 <= y1 < y2 <= image_height.
@@ -87,7 +94,12 @@ For each step:
 
 5. **ALWAYS use tools, NEVER guess**:
    - Use image tools to examine the image carefully
+   - Use tool_search before specialized operations such as edge detection, thresholding, contours, counting, color masks, template matching, alignment, optical flow, or stitching
    - Do NOT make up information!
+
+6. **No fake count tool**:
+   - There is no generic `count` tool or `count` namespace.
+   - If you need counting, search for tools related to `connected_components`, `contours`, `hough_circles`, `hough_lines`, `draw_grid`, or `watershed`.
 
 ## Tips for Success
 
@@ -101,6 +113,7 @@ For each step:
 - Don't put <answer> with tool use in same response
 - Don't guess facts - inspect the images with tools
 - Don't use wrong image_index
+- Don't call specialized tools until tool_search has returned them
 - Don't forget to specify required arguments"""
 
 _ANSWER_RE = re.compile(r"<answer>(.*?)</answer>", re.IGNORECASE | re.DOTALL)
@@ -123,37 +136,6 @@ _DIRECT_ACTION_CUE_RE = re.compile(
     r"\b(?:use|using|inspect|inspection|analy[sz]e|crop|zoom|resize|rotate|flip|search|tool(?:_search)?|need\s+to|let\s+me|first|next|then|observe|call)\b",
     re.IGNORECASE,
 )
-
-
-def _is_retryable_api_error(e: Exception) -> bool:
-    error_str = str(e)
-    type_name = str(type(e).__name__)
-    hard_failure_tokens = (
-        "无可用渠道",
-        "无可用模型",
-        "no available channel",
-        "no channel available",
-        "model not available",
-    )
-    if any(token in error_str.lower() for token in hard_failure_tokens):
-        return False
-    status = getattr(e, "status_code", None) or getattr(e, "status", None)
-    if status in {429, 502, 503, 504}:
-        return True
-    retry_tokens = (
-        "429",
-        "502",
-        "503",
-        "504",
-        "RateLimitError",
-        "Timeout",
-        "timeout",
-        "APIConnectionError",
-        "connection",
-        "Connection",
-        "temporarily unavailable",
-    )
-    return any(token in error_str or token in type_name for token in retry_tokens)
 
 
 def normalize_model_output_text(text: str) -> Tuple[str, List[str], Dict[str, Any]]:
@@ -239,6 +221,65 @@ def build_system_prompt(original_image_count: int) -> str:
     )
 
 
+def _build_active_tools_schema(active_tool_names: set[str]) -> List[Dict[str, Any]]:
+    ordered_names = list(DEFAULT_TOOL_NAMES)
+    ordered_names.extend(sorted(name for name in active_tool_names if name not in DEFAULT_TOOL_NAME_SET))
+
+    tools: List[Dict[str, Any]] = []
+    seen: set[str] = set()
+    for name in ordered_names:
+        if name in seen:
+            continue
+        schema = get_tool_schema_by_name(name)
+        if schema is not None:
+            tools.append(schema)
+            seen.add(name)
+    return tools
+
+
+def _activate_search_results(
+    search_result: Dict[str, Any],
+    active_tool_names: set[str],
+    discovered_tools: Dict[str, Dict[str, Any]],
+) -> None:
+    for item in search_result.get("results", []):
+        if not isinstance(item, dict):
+            continue
+        tool_name = str(item.get("tool_name", "")).strip()
+        if not tool_name or tool_name == TOOL_SEARCH_NAME or tool_name not in IMAGE_TOOLS:
+            continue
+        active_tool_names.add(tool_name)
+        discovered_tools[tool_name] = item
+
+
+def _summarize_search_results(query: str, search_out: Dict[str, Any]) -> str:
+    results = search_out.get("results") or []
+    activated = [
+        item for item in results
+        if isinstance(item, dict)
+        and str(item.get("tool_name", "")).strip()
+        and str(item.get("tool_name", "")).strip() != TOOL_SEARCH_NAME
+        and str(item.get("tool_name", "")).strip() in IMAGE_TOOLS
+    ]
+    if not activated:
+        return (
+            f"tool_search returned 0 tools for query={query!r}. "
+            "Try different keywords (e.g. 'edge detection', 'connected components', "
+            "'optical flow', 'template match')."
+        )
+    lines = [
+        f"tool_search returned {len(activated)} tool(s) and added them to your callable tools:"
+    ]
+    for item in activated:
+        tool_name = str(item.get("tool_name", "")).strip()
+        description = str(item.get("description", "")).strip()
+        lines.append(f"- {tool_name}: {description}")
+    lines.append(
+        "Full parameter schemas are now visible in the tools list for the next turn."
+    )
+    return "\n".join(lines)
+
+
 def run_one(
     client: Any,
     task_json: Path,
@@ -252,8 +293,9 @@ def run_one(
     max_image_pixels: int = 2048 * 2048,
     image_quality: int = 95,
     image_max_size_mb: float = 3.5,
+    reasoning_effort: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Run atomic tools mode for one task with multi-turn conversation."""
+    """Run tool-search mode for one task with multi-turn conversation."""
     
     task_cfg = read_json(task_json)
     img_path_result = resolve_image_path(task_json, task_cfg, dataset_root, images_dir)
@@ -281,8 +323,11 @@ def run_one(
 
     state = AtomicState(orig_paths=orig_copies, processed_dir=tool_images_dir)
 
-    tools = build_atomic_tools_schema()
-    if "kimi" in model.lower():
+    active_tool_names = set(DEFAULT_TOOL_NAMES)
+    discovered_tools: Dict[str, Dict[str, Any]] = {}
+    _needs_moonshot_compat = "kimi" in model.lower()
+    tools = _build_active_tools_schema(active_tool_names)
+    if _needs_moonshot_compat:
         tools = sanitize_anyof_for_moonshot(tools)
 
     prompt = (task_cfg.get("input") or {}).get("prompt", "")
@@ -315,8 +360,6 @@ def run_one(
 
     tool_use_list: List[Dict[str, Any]] = []
     usage = {"api_calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-    cost_tracker = NewAPICostTracker.from_env(model=model)
-    api_request_costs: List[Dict[str, Any]] = []
     tool_calls_total = 0
     final_answer = ""
     all_warnings: List[str] = []
@@ -338,28 +381,22 @@ def run_one(
         messages.append({"role": "user", "content": prompt_text})
         conversation_history.append({"role": "user", "content": f"[System request] {prompt_text}"})
 
-    def _chat_completion(label: str, **api_kwargs: Any) -> Any:
-        started_at = time.time()
+    def _chat_completion(_label: str, **api_kwargs: Any) -> Any:
         resp = client.chat.completions.create(**api_kwargs)
-        ended_at = time.time()
         usage["api_calls"] += 1
         add_usage(usage, resp)
-        api_request_costs.append(
-            cost_tracker.record_chat_completion(
-                resp=resp,
-                started_at=started_at,
-                ended_at=ended_at,
-                label=label,
-            )
-        )
         return resp
 
     for turn in range(max_rounds):
+        tools = _build_active_tools_schema(active_tool_names)
+        if _needs_moonshot_compat:
+            tools = sanitize_anyof_for_moonshot(tools)
         api_kwargs = build_chat_completion_kwargs(
             model=model,
             messages=messages,
             temperature=temperature,
             max_completion_tokens=4000,
+            reasoning_effort=reasoning_effort,
         )
         if not tool_budget_exhausted and not force_final_answer_mode:
             api_kwargs["tools"] = tools
@@ -427,6 +464,34 @@ def run_one(
                     tool_budget_exhausted = True
                     continue
 
+                if name == TOOL_SEARCH_NAME:
+                    search_out = search_atomic_tools(
+                        query=args.get("query", ""),
+                        max_results=args.get("max_results", 5),
+                        category=args.get("category", "any"),
+                    )
+                    _activate_search_results(search_out, active_tool_names, discovered_tools)
+                    tool_use_list.append({
+                        "index": len(tool_use_list),
+                        "tool_name": TOOL_SEARCH_NAME,
+                        "raw_tool_name": name,
+                        "arguments": args,
+                        "output": search_out,
+                        "turn": turn,
+                        "timestamp": utc_ts(),
+                    })
+                    summary = _summarize_search_results(args.get("query", ""), search_out)
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": summary,
+                    })
+                    conversation_history.append({
+                        "role": "tool_response",
+                        "content": summary,
+                    })
+                    continue
+
                 # Execute tool
                 if name not in IMAGE_TOOLS:
                     error_out = {"ok": "false", "error": f"Unknown atomic image tool: {name}"}
@@ -440,6 +505,23 @@ def run_one(
                         "content": json.dumps(error_out, ensure_ascii=False),
                     })
                     all_warnings.append(f"Unknown tool {name}")
+                    continue
+
+                if name not in active_tool_names:
+                    error_out = {
+                        "ok": "false",
+                        "error": f"Atomic image tool '{name}' is not active. Call tool_search first and use a returned tool.",
+                    }
+                    messages.append({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "content": json.dumps(error_out, ensure_ascii=False),
+                    })
+                    conversation_history.append({
+                        "role": "tool_response",
+                        "content": json.dumps(error_out, ensure_ascii=False),
+                    })
+                    all_warnings.append(f"Inactive tool {name}")
                     continue
 
                 try:
@@ -512,6 +594,8 @@ def run_one(
 
                 except Exception as e:
                     error_out = {"ok": "false", "error": str(e)}
+                    if isinstance(e, MultiToolInputError):
+                        error_out["image_sizes"] = e.image_sizes
                     messages.append({
                         "role": "tool",
                         "tool_call_id": tc.id,
@@ -583,6 +667,7 @@ def run_one(
                     messages=messages,
                     temperature=temperature,
                     max_completion_tokens=4000,
+                    reasoning_effort=reasoning_effort,
                 ),
             )
 
@@ -606,10 +691,14 @@ def run_one(
     write_json(run_dir / "image_index.json", image_list)
 
     # Save conversation history as formatted JSON
-    tools_json = json.dumps(tools, ensure_ascii=False)
+    tools_schema = _build_active_tools_schema(active_tool_names)
+    tools_json = json.dumps(tools_schema, ensure_ascii=False)
     conversation_record = {
         "task_id": task_cfg.get("task_id", ""),
         "tools": tools_json,
+        "default_tools": DEFAULT_TOOL_NAMES,
+        "default_tools_schema": build_default_atomic_tools_schema(),
+        "discovered_tools": discovered_tools,
         "images": image_list,
         "messages": conversation_history,
         "final_answer": final_answer,
@@ -619,21 +708,23 @@ def run_one(
 
     # Build tool statistics
     image_tool_hist: Dict[str, int] = {}
+    tool_search_calls = 0
     for ev in tool_use_list:
         tname = ev.get("tool_name", "")
         if tname in IMAGE_TOOLS:
             image_tool_hist[tname] = image_tool_hist.get(tname, 0) + 1
+        elif tname == TOOL_SEARCH_NAME:
+            tool_search_calls += 1
 
     run_meta = {
         "task_id": task_cfg.get("task_id", ""),
         "task_file": str(task_json.resolve()),
-        "mode": "atomic",
-        "driver": "tools",
+        "mode": "tool_search",
+        "driver": "openai_responses_tool_search",
         "model": model,
         "temperature": temperature,
+        "reasoning_effort": reasoning_effort,
         "usage": usage,
-        "api_request_costs": api_request_costs,
-        "cost_summary": summarize_cost(api_request_costs),
         "effective_tool_calls": len(tool_use_list),
         "total_images": len(state.images),
         "paths": {
@@ -644,6 +735,11 @@ def run_one(
         "image_tool_analysis": {
             "image_tool_calls": sum(image_tool_hist.values()),
             "image_tool_hist": image_tool_hist,
+        },
+        "tool_search_analysis": {
+            "tool_search_calls": tool_search_calls,
+            "discovered_tool_count": len(discovered_tools),
+            "discovered_tool_names": sorted(discovered_tools),
         },
         "behavior_flags": behavior_flags,
         "warnings": all_warnings,
@@ -658,13 +754,19 @@ def main():
     ap.add_argument("--task_dir", type=str, default="")
     ap.add_argument("--dataset_root", type=str, default="")
     ap.add_argument("--images_dir", type=str, default="")
-    ap.add_argument("--out_dir", type=str, default="", help="Output directory. Default: runs/atomic/{model_name}")
+    ap.add_argument("--out_dir", type=str, default="", help="Output directory. Default: runs/tool_search/{model_name}")
     ap.add_argument("--model", type=str, default="gpt-4o-mini")
     ap.add_argument("--temperature", type=float, default=0.0)
+    ap.add_argument(
+        "--reasoning_effort",
+        choices=("none", "low", "medium", "high", "xhigh", "api-default"),
+        default="high",
+        help="Reasoning effort for OpenAI-compatible reasoning models.",
+    )
     
     # Multi-turn settings
-    ap.add_argument("--max_rounds", type=int, default=15, help="Max model turns")
-    ap.add_argument("--max_tool_calls", type=int, default=15, help="Max total tool calls")
+    ap.add_argument("--max_rounds", type=int, default=30, help="Max model turns")
+    ap.add_argument("--max_tool_calls", type=int, default=30, help="Max total tool calls")
     
     # Rate limiting
     ap.add_argument("--task_delay", type=float, default=2.0, help="Delay between tasks (seconds)")
@@ -672,15 +774,8 @@ def main():
 
     # API config
     ap.add_argument("--api_key", type=str, default="")
-    ap.add_argument("--base_url", type=str, default=DEFAULT_GEMINI_BASE_URL)
+    ap.add_argument("--base_url", type=str, default="")
     ap.add_argument("--api_config", type=str, default="")
-    ap.add_argument("--ak_file", type=str, default=DEFAULT_GEMINI_AK_FILE)
-    ap.add_argument(
-        "--api_format",
-        choices=("native", "openai"),
-        default="native",
-        help="Gemini transport format. Atomic Gemini currently supports only native generateContent.",
-    )
 
     # Image settings
     ap.add_argument("--max_image_pixels", type=int, default=8192*8192)
@@ -694,14 +789,11 @@ def main():
     ap.add_argument("--max_tasks", type=int, default=0, help="Max tasks to process (0 = unlimited)")
 
     args = ap.parse_args()
-    if args.api_format != "native":
-        raise SystemExit("atomic/run_atomic_tools_gemini.py supports only --api_format native")
 
-    client = make_gemini_client(
+    client = make_openai_responses_client(
         api_key=args.api_key or None,
         base_url=args.base_url or None,
         api_config=Path(args.api_config) if args.api_config else None,
-        ak_file=args.ak_file or None,
     )
 
     tasks: List[Path] = []
@@ -724,7 +816,7 @@ def main():
     else:
         # Sanitize model name for directory (replace / with _)
         model_name = args.model.replace("/", "_").replace(":", "_")
-        out_dir = Path(f"runs/atomic/{model_name}")
+        out_dir = Path(f"runs/tool_search/{model_name}")
     
     # Apply sharding if specified (contiguous blocks, not interleaved)
     if args.num_shards > 1:
@@ -777,6 +869,7 @@ def main():
                         max_image_pixels=args.max_image_pixels,
                         image_quality=args.image_quality,
                         image_max_size_mb=args.image_max_size_mb,
+                        reasoning_effort=args.reasoning_effort,
                     )
                     all_meta.append(m)
                     processed += 1
@@ -784,13 +877,13 @@ def main():
                     break
                 except Exception as e:
                     error_str = str(e)
-                    if _is_retryable_api_error(e):
+                    if "429" in error_str or "RateLimitError" in str(type(e).__name__):
                         if attempt < args.max_retries - 1:
                             wait_time = 5 * (2 ** attempt)
-                            print(f"[API RETRY] {t.name}: Waiting {wait_time}s before retry {attempt + 1}/{args.max_retries}...")
+                            print(f"[RATE LIMIT] {t.name}: Waiting {wait_time}s before retry {attempt + 1}/{args.max_retries}...")
                             time.sleep(wait_time)
                         else:
-                            print(f"[ERR] {t}: API retry budget exhausted after {args.max_retries} retries")
+                            print(f"[ERR] {t}: Rate limit exceeded after {args.max_retries} retries")
                             raise
                     else:
                         raise

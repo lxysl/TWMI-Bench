@@ -27,12 +27,7 @@ from common_utils import (
 )
 from dataset_utils import resolve_dataset_root, resolve_image_path
 from ast_ops import infer_ops_and_saves, infer_tool_events
-from openai_cost_utils import (
-    NewAPICostTracker,
-    add_usage,
-    build_chat_completion_kwargs,
-    summarize_cost,
-)
+from openai_utils import add_usage, build_chat_completion_kwargs
 
 try:
     from .code_only_utils import (
@@ -189,16 +184,6 @@ def _clean_openai_code(
     original_image_count: int = 1,
     next_image_index: int = 1,
 ) -> str:
-    bad_prefixes = [
-        "/mnt/data/temp_processed_images/",
-        "/mnt/data/",
-        "/d/data/temp_processed_images/",
-        "/d/data/",
-        "/tmp/",
-    ]
-    for bad in bad_prefixes:
-        code = code.replace(bad, "")
-
     code = re.sub(r"^```python\s*\n", "", code, flags=re.MULTILINE)
     code = re.sub(r"\n```\s*$", "", code, flags=re.MULTILINE)
     code = re.sub(r"^```\s*\n", "", code, flags=re.MULTILINE)
@@ -433,8 +418,6 @@ def run_one_rollout(
     ]
 
     usage = {"api_calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-    cost_tracker = NewAPICostTracker.from_env(model=model)
-    api_request_costs: List[Dict[str, Any]] = []
     all_warnings: List[str] = []
     exec_events: List[Dict[str, Any]] = []
     code_turn_paths: List[Path] = []
@@ -447,20 +430,10 @@ def run_one_rollout(
     tool_calls_total = 0
     requested_initial_code = False
 
-    def _chat_completion(label: str, **api_kwargs: Any) -> Any:
-        started_at = time.time()
+    def _chat_completion(_label: str, **api_kwargs: Any) -> Any:
         resp = client.chat.completions.create(**api_kwargs)
-        ended_at = time.time()
         usage["api_calls"] += 1
         add_usage(usage, resp)
-        api_request_costs.append(
-            cost_tracker.record_chat_completion(
-                resp=resp,
-                started_at=started_at,
-                ended_at=ended_at,
-                label=label,
-            )
-        )
         return resp
 
     for turn in range(max_rounds):
@@ -845,8 +818,6 @@ def run_one_rollout(
             "processed_dir": str(tool_images_dir),
         },
         "usage": usage,
-        "api_request_costs": api_request_costs,
-        "cost_summary": summarize_cost(api_request_costs),
         "effective_tool_calls": len(exec_events),
         "total_images": len(image_list),
         "stats": {
@@ -900,7 +871,7 @@ def main():
         "--image_max_size_mb",
         type=float,
         default=3.5,
-        help="Per-image size cap in MB before JPEG compression kicks in. Default: 4.5",
+        help="Per-image size cap in MB before JPEG compression kicks in. Default: 3.5",
     )
     ap.add_argument("--python", type=str, default=sys.executable, help="Python executable used to run model code")
     ap.add_argument("--skip_existing", action="store_true", help="Skip tasks that already have complete outputs")

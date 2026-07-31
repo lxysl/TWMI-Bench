@@ -32,12 +32,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--base_url", type=str, default=DEFAULT_GEMINI_BASE_URL, help="Gemini base URL.")
     parser.add_argument("--api_config", type=str, default="", help="Path to JSON file with api_key/base_url/ak_file.")
     parser.add_argument("--ak_file", type=str, default=DEFAULT_GEMINI_AK_FILE, help="Path to Gemini API key file.")
-    parser.add_argument(
-        "--api_format",
-        choices=("native", "openai"),
-        default="native",
-        help="Gemini transport format. Direct Gemini currently supports only native generateContent.",
-    )
     parser.add_argument("--max_retries", type=int, default=3)
     parser.add_argument("--retry_delay", type=float, default=5.0)
     parser.add_argument("--timeout_seconds", type=float, default=600.0)
@@ -80,9 +74,6 @@ def should_retry(exc: BaseException) -> bool:
 
 def main() -> None:
     args = parse_args()
-    if args.api_format != "native":
-        raise SystemExit("direct/run_direct_gemini.py supports only --api_format native")
-
     samples = load_samples(args)
     model_key = args.model.replace("/", "_").replace(":", "_")
     out_dir, output_jsonl, summary_json = resolve_output_paths(args, model_key)

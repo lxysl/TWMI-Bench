@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-DeepEyes Local Model Runner for Atomic Tools Mode
-Adapted from run_atomic_tools_openai.py to use local DeepEyes model
+DeepEyes Local Model Runner for Tool Mode
 """
 
 from __future__ import annotations
@@ -1389,7 +1388,7 @@ def run_one(
     image_quality: int = 95,
     image_max_size_mb: float = 3.5,
 ) -> Dict[str, Any]:
-    """Run atomic tools mode for one task with multi-turn conversation."""
+    """Run tool mode for one task with multi-turn conversation."""
     
     task_cfg = read_json(task_json)
     img_path_result = resolve_image_path(task_json, task_cfg, dataset_root, images_dir)
@@ -1707,7 +1706,7 @@ def run_one(
     run_meta = {
         "task_id": task_cfg.get("task_id", ""),
         "task_file": str(task_json.resolve()),
-        "mode": "atomic",
+        "mode": "tool",
         "driver": "deepeyes",
         "model": model,
         "temperature": temperature,
@@ -1741,7 +1740,7 @@ def main():
     ap.add_argument("--task_dir", type=str, default="")
     ap.add_argument("--dataset_root", type=str, default="")
     ap.add_argument("--images_dir", type=str, default="")
-    ap.add_argument("--out_dir", type=str, default="", help="Output directory. Default: runs/atomic/deepeyes")
+    ap.add_argument("--out_dir", type=str, default="", help="Output directory. Default: runs/tool/deepeyes")
     ap.add_argument("--model_path", type=str, required=True, help="Path to DeepEyes model")
     ap.add_argument("--temperature", type=float, default=0.0)
     
@@ -1786,7 +1785,7 @@ def main():
     if args.out_dir:
         out_dir = Path(args.out_dir)
     else:
-        out_dir = Path("runs/atomic/deepeyes")
+        out_dir = Path("runs/tool/deepeyes")
 
     # Apply sharding
     if args.num_shards > 1:

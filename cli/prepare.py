@@ -19,17 +19,17 @@ from pathlib import Path
 from typing import Iterable, List
 
 THIS_DIR = Path(__file__).resolve().parent
-AGENTIC_DIR = THIS_DIR.parent
-sys.path.insert(0, str(AGENTIC_DIR))
-sys.path.insert(0, str(AGENTIC_DIR / "utils"))
+REPO_ROOT = THIS_DIR.parent
+sys.path.insert(0, str(REPO_ROOT))
+sys.path.insert(0, str(REPO_ROOT / "utils"))
 
 from common_utils import ensure_dir, write_json  # noqa: E402
 from prepare_local_tasks import build_prompt  # noqa: E402
 
-from cli.registry import AGENTIC_DIR as REGISTRY_AGENTIC_DIR  # noqa: E402
+from cli.registry import REPO_ROOT as REGISTRY_ROOT  # noqa: E402
 
-DEFAULT_SOURCE = REGISTRY_AGENTIC_DIR / "local_tasks"
-DEFAULT_TASK_DIR = REGISTRY_AGENTIC_DIR / "eval_results" / "twmi_en_full_tasks"
+DEFAULT_SOURCE = REGISTRY_ROOT / "benchmarks" / "twmi_en_tasks"
+DEFAULT_TASK_DIR = REGISTRY_ROOT / "eval_results" / "twmi_tasks"
 
 
 def parse_args() -> argparse.Namespace:

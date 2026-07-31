@@ -6,14 +6,13 @@ layout (after the direct adapter), so one evaluator handles everything.
 from __future__ import annotations
 
 import argparse
-import os
 import subprocess
 import sys
 from pathlib import Path
 
 THIS_DIR = Path(__file__).resolve().parent
-AGENTIC_DIR = THIS_DIR.parent
-sys.path.insert(0, str(AGENTIC_DIR))
+REPO_ROOT = THIS_DIR.parent
+sys.path.insert(0, str(REPO_ROOT))
 
 from cli.registry import (  # noqa: E402
     default_predictions_jsonl,
@@ -63,8 +62,8 @@ def main() -> None:
     if not runs_dir.is_dir():
         raise SystemExit(f"runs_dir not found: {runs_dir}")
 
-    python_bin = os.environ.get("PYTHON_BIN") or "python"
-    evaluator = AGENTIC_DIR / "utils" / "evaluate_local_answers.py"
+    python_bin = sys.executable
+    evaluator = REPO_ROOT / "utils" / "evaluate_local_answers.py"
     cmd = [
         python_bin, str(evaluator),
         "--task_dir", str(task_dir),
@@ -77,7 +76,7 @@ def main() -> None:
     print(f"[eval] summary_json={summary_json}")
     print(f"[eval] predictions_jsonl={predictions_jsonl}")
 
-    rc = subprocess.run(cmd, cwd=str(AGENTIC_DIR)).returncode
+    rc = subprocess.run(cmd, cwd=str(REPO_ROOT)).returncode
     if rc != 0:
         raise SystemExit(rc)
 

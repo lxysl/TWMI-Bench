@@ -132,7 +132,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Direct TWMI-Bench inference with local Thyme.")
     add_common_args(parser)
     parser.set_defaults(out_dir=str(default_out_dir), output_jsonl=str(default_jsonl), summary_json=str(default_summary))
-    parser.add_argument("--model_path", type=str, default=str(Path(__file__).resolve().parents[2] / "download-shell/Thyme-RL"))
+    parser.add_argument("--model_path", type=str, default=str(Path(__file__).resolve().parents[1] / "models" / "Thyme-RL"))
     parser.add_argument("--device", type=str, default="cuda")
     return parser.parse_args()
 

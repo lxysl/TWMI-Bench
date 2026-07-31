@@ -83,7 +83,6 @@ def evaluate_task(task_path: Path, runs_dir: Path) -> Dict[str, Any]:
         "tool_calls_total": stats.get("tool_calls_total", run_meta.get("effective_tool_calls")),
         "rounds": stats.get("rounds", usage.get("api_calls")),
         "usage": usage,
-        "cost_summary": run_meta.get("cost_summary") or {},
         "warnings": run_meta.get("warnings") or [],
     }
 
@@ -95,26 +94,11 @@ def summarize(rows: List[Dict[str, Any]], runs_dir: Path, task_dir: Path) -> Dic
     tool_calls = [r["tool_calls_total"] for r in rows if isinstance(r.get("tool_calls_total"), int)]
     rounds = [r["rounds"] for r in rows if isinstance(r.get("rounds"), int)]
     usage_totals = {"api_calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-    estimated_quota = 0
-    billable_quota = 0
-    newapi_quota = 0
-    newapi_quota_rows = 0
-    matched_calls = 0
-    total_cost_calls = 0
 
     for row in rows:
         usage = row.get("usage") or {}
         for key in usage_totals:
             usage_totals[key] += int(usage.get(key, 0) or 0)
-
-        cost_summary = row.get("cost_summary") or {}
-        estimated_quota += int(cost_summary.get("estimated_newapi_quota", 0) or 0)
-        billable_quota += int(cost_summary.get("billable_quota", cost_summary.get("estimated_newapi_quota", 0)) or 0)
-        if cost_summary.get("newapi_quota") is not None:
-            newapi_quota_rows += 1
-            newapi_quota += int(cost_summary.get("newapi_quota", 0) or 0)
-        matched_calls += int(cost_summary.get("newapi_log_matched_calls", 0) or 0)
-        total_cost_calls += int(cost_summary.get("newapi_log_total_calls", 0) or 0)
 
     return {
         "task_dir": str(task_dir),
@@ -127,16 +111,6 @@ def summarize(rows: List[Dict[str, Any]], runs_dir: Path, task_dir: Path) -> Dic
         "avg_tool_calls": sum(tool_calls) / len(tool_calls) if tool_calls else 0.0,
         "avg_rounds": sum(rounds) / len(rounds) if rounds else 0.0,
         "usage": usage_totals,
-        "cost_summary": {
-            "estimated_newapi_quota": estimated_quota,
-            "billable_quota": billable_quota,
-            "billable_quota_source": "estimated_or_partial",
-            "newapi_quota": newapi_quota if newapi_quota_rows else None,
-            "newapi_quota_rows": newapi_quota_rows,
-            "newapi_log_matched_calls": matched_calls,
-            "newapi_log_total_calls": total_cost_calls,
-            "newapi_log_missing_calls": total_cost_calls - matched_calls,
-        },
         "missing_predictions": [r["task_id"] for r in rows if not r["has_prediction"]],
     }
 
@@ -144,7 +118,7 @@ def summarize(rows: List[Dict[str, Any]], runs_dir: Path, task_dir: Path) -> Dic
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--task_dir", required=True, help="Task JSON directory")
-    ap.add_argument("--runs_dir", required=True, help="Run directory produced by Agentic-MME")
+    ap.add_argument("--runs_dir", required=True, help="Run directory produced by TWMI-Bench")
     ap.add_argument("--out_json", required=True, help="Summary JSON output path")
     ap.add_argument("--out_jsonl", required=True, help="Per-task prediction JSONL output path")
     args = ap.parse_args()

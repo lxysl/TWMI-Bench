@@ -22,11 +22,10 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 from common_utils import ensure_dir, image_to_data_url, safe_name, utc_ts, write_json
 
 
-REPO_ROOT = Path(__file__).resolve().parents[2]
-AGENTIC_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_INPUT_JSONL = REPO_ROOT / "results/final/all_0427.jsonl"
-DEFAULT_TASK_DIR = AGENTIC_ROOT / "local_tasks"
-DEFAULT_EVAL_ROOT = AGENTIC_ROOT / "eval_results/direct"
+DEFAULT_TASK_DIR = REPO_ROOT / "eval_results" / "twmi_tasks"
+DEFAULT_EVAL_ROOT = REPO_ROOT / "eval_results" / "direct"
 
 _THINK_RE = re.compile(r"<think>.*?</think>", re.IGNORECASE | re.DOTALL)
 _CODE_RE = re.compile(r"<code>.*?</code>", re.IGNORECASE | re.DOTALL)
@@ -58,7 +57,7 @@ RequestFn = Callable[[DirectSample], Tuple[str, Dict[str, Any], Dict[str, Any]]]
 
 def add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--input_jsonl", type=str, default=str(DEFAULT_INPUT_JSONL))
-    parser.add_argument("--task_dir", type=str, default="", help="Agentic-MME local_tasks root or one category dir")
+    parser.add_argument("--task_dir", type=str, default="", help="TWMI-Bench prepared task root or one category dir")
     parser.add_argument("--sample_manifest", type=str, default="", help="Fixed local-task sample manifest JSON")
     parser.add_argument("--dataset_root", type=str, default=str(REPO_ROOT))
     parser.add_argument("--out_dir", type=str, default="")
@@ -574,10 +573,13 @@ def prediction_from_run(sample: DirectSample, run_dir: Path) -> Optional[Dict[st
     model_answer = answer_path.read_text(encoding="utf-8").strip()
     raw_path = run_dir / "raw_model_output.txt"
     raw_response = raw_path.read_text(encoding="utf-8").strip() if raw_path.is_file() else ""
+    task_id = str(sample.record.get("task_id") or sample.sample_id)
     return {
+        "task_id": task_id,
         "source_line": sample.jsonl_source_line,
         "row_index": sample.row_index,
         "sample_id": sample.sample_id,
+        "task_file": sample.record.get("_direct_task_path"),
         "source_file": sample.record.get("source_file"),
         "record_source_line": sample.record.get("source_line"),
         "model": run_meta.get("model"),
@@ -589,6 +591,7 @@ def prediction_from_run(sample: DirectSample, run_dir: Path) -> Optional[Dict[st
         "gold_answer": sample.gold_answer,
         "response_text": raw_response,
         "model_answer": model_answer,
+        "has_prediction": bool(model_answer),
         "correct": is_correct(sample.gold_answer, model_answer),
         "run_dir": str(run_dir),
         "record": sample.record,

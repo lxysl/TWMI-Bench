@@ -1,270 +1,308 @@
 #!/usr/bin/env python3
-"""Step/Tool-call correctness evaluation (0/1 per step).
+"""Evaluate each tool/tool-search call for correctness on a 0/1 scale."""
 
-Evaluates each tool call in a model's trajectory for correctness by comparing
-against reference trace steps. Outputs binary scores via LLM-as-a-judge.
-
-Usage:
-    python -m evaluation.eval_correctness \
-        --model qwen3.5-397b-a17b --protocol tool \
-        --predictions-dir eval_results/tool \
-        --reference-trace reference_trace.jsonl \
-        --judge-model qwen3.5-397b-a17b \
-        --judge-api openai-chat \
-        --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
-        --judge-ak-file dashscope_ak_file.txt
-"""
 from __future__ import annotations
 
 import argparse
 import json
 import os
 import re
-import subprocess
+import sys
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+try:
+    from . import eval_general_common as common
+except ImportError:
+    import eval_general_common as common
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+PROMPT_FILE = SCRIPT_DIR / "prompts" / "toolcall_correctness.txt"
+EVAL_RESULTS_DIR = SCRIPT_DIR.parent / "eval_results"
 
 
-def read_jsonl(path: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                rows.append(json.loads(line))
-    return rows
+def parse_score(response_text: str) -> tuple[int | None, str]:
+    matches = re.findall(r"<score>\s*(\d+)\s*</score>", response_text or "", re.I)
+    if matches:
+        score = int(matches[-1])
+        if score in (0, 1):
+            return score, common.tagged_reason(response_text)
+    return None, common.tagged_reason(response_text)
 
 
-EXCLUDED_TOOLS = {"get_image_size", "tool_search"}
+def _source_description(
+    input_indices: list[int],
+    index_map: dict[Any, dict[str, Any]],
+) -> tuple[str, str]:
+    if not input_indices:
+        return "?", "Unknown"
+    descriptions = []
+    for image_index in input_indices:
+        item = index_map.get(image_index)
+        kind = "Original" if item and common.is_original(item["entry"]) else "Tool-generated"
+        descriptions.append(f"{kind} image {image_index}")
+    return ", ".join(str(index) for index in input_indices), " + ".join(descriptions)
 
 
-def load_tool_steps(model_answer: dict[str, Any]) -> list[dict[str, Any]]:
-    """Load per-step tool calls from the run directory's tool_use_list.json."""
-    run_dir = model_answer.get("run_dir")
-    steps: list[dict[str, Any]] = []
-    if run_dir:
-        p = Path(run_dir) / "tool_use_list.json"
-        if p.is_file():
-            for entry in json.loads(p.read_text(encoding="utf-8")):
-                name = entry.get("tool_name", "")
-                if name in EXCLUDED_TOOLS:
-                    continue
-                steps.append({
-                    "step_num": len(steps) + 1,
-                    "tool": name,
-                    "args": entry.get("arguments") or {},
-                    "output": entry.get("output") or {},
-                })
-    return steps
+def _output_description(output: dict[str, Any]) -> str:
+    ok = output.get("ok") is True or str(output.get("ok")).lower() == "true"
+    if not ok:
+        return f"FAILED: {output.get('error', 'unknown error')}"
+    parts: list[str] = []
+    if output.get("new_image_index") is not None:
+        parts.append(f"Generated Image {output['new_image_index']}")
+    if output.get("size"):
+        parts.append(f"size {output['size']}")
+    if output.get("message"):
+        parts.append(str(output["message"]))
+    if output.get("width") and output.get("new_image_index") is None:
+        parts.append(f"Image dimensions: {output['width']}x{output.get('height', '?')}")
+    return "; ".join(parts) if parts else "Success"
 
 
-def build_judge_inputs(model_answer: dict[str, Any], ref_trace: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build judge input for each tool call step."""
-    question = str(model_answer.get("question") or "")
-    gold_answer = str(model_answer.get("gold_answer") or "")
-    task_id = str(model_answer.get("task_id", "unknown"))
-
-    model_steps = load_tool_steps(model_answer)
-    
-    # Reference trace steps
-    ref_steps = []
-    if isinstance(ref_trace, dict):
-        ref_traces = ref_trace.get("traces", [ref_trace])
-        for t in ref_traces:
-            if t.get("task_id") == task_id:
-                for idx, step in enumerate(t.get("steps", [])):
-                    if isinstance(step, dict):
-                        ref_steps.append({
-                            "step_num": idx + 1,
-                            "tool": step.get("tool", step.get("tool_call", "")),
-                            "reason": step.get("reason", step.get("rationale", "")),
-                        })
-                break
-    
-    ref_summary = "\n".join(
-        f"  {s['step_num']}. Tool: {s['tool']}, Reason: {s['reason']}" for s in ref_steps
-    ) or "  (no reference trace available)"
-
-    judge_inputs = []
-    for model_step in model_steps:
-        step_output = json.dumps(model_step.get("output", {}), ensure_ascii=False)[:500]
-        prompt_text = f"""Task ID: {task_id}
-Question: {question}
-Gold Answer: {gold_answer}
-
-Reference Trace:
-{ref_summary}
-
-Model Step {model_step['step_num']}: Tool={model_step['tool']}, Args={model_step['args']}
-Step Output: {step_output}
-
-Is this tool call correct? Judge whether:
-1. The tool call executed successfully and achieved its intended effect
-2. The arguments are reasonable
-3. This step would help achieve the gold answer
-
-Respond <correct>yes</correct> or <correct>no</correct>, then <reason>Your reasoning</reason>.
-"""
-        judge_inputs.append({
-            "sample_id": f"{task_id}__step{model_step['step_num']}",
-            "prompt_text": prompt_text,
-            "record": {"task_id": task_id, "step_num": model_step['step_num'], "tool": model_step['tool']},
-        })
-    
-    return judge_inputs
+def build_prompt(
+    *,
+    question: str,
+    gold_answer: str,
+    tool_use_list: list[dict[str, Any]],
+    entry: dict[str, Any],
+    step_number: int,
+    total_steps: int,
+    index_map: dict[Any, dict[str, Any]],
+    template: str,
+) -> str:
+    tool_name = str(entry.get("tool_name") or "?")
+    arguments = entry.get("arguments") if isinstance(entry.get("arguments"), dict) else {}
+    output = entry.get("output") if isinstance(entry.get("output"), dict) else {}
+    input_indices = common.collect_input_image_indices(arguments)
+    source_indices, source_description = _source_description(input_indices, index_map)
+    return template.format(
+        question=question,
+        gold_answer=gold_answer,
+        full_trajectory_text=common.format_model_trace(tool_use_list),
+        step_index=step_number,
+        total_steps=total_steps,
+        tool_name=tool_name,
+        arguments_json=json.dumps(arguments, ensure_ascii=False, indent=2),
+        label=arguments.get("label", "(none)"),
+        source_image_index=source_indices,
+        source_description=source_description,
+        output_description=_output_description(output),
+        tool_description=common.TOOL_SHORT_DESC.get(tool_name, f"(No description for {tool_name})"),
+    )
 
 
-def run_judge(input_path: Path, output_path: Path, args: argparse.Namespace) -> None:
-    cmd = [
-        args.python_bin,
-        str(args.tool),
-        "--input-jsonl", str(input_path),
-        "--output-jsonl", str(output_path),
-        "--prompt", "{{prompt_text}}",
-        "--id-field", "sample_id",
-        "--api", args.judge_api,
-        "--model", args.judge_model,
-        "--ak-file", str(args.judge_ak_file),
-        "--max-tokens", str(args.max_tokens),
-        "--concurrency", str(args.concurrency),
-    ]
-    if args.base_url:
-        suffix = "/responses" if args.judge_api == "openai-responses" else "/chat/completions"
-        cmd += ["--endpoint", args.base_url.rstrip("/") + suffix]
-    
-    print(f"[judge] Running correctness judge on {output_path}")
-    result = subprocess.run(cmd)
-    if result.returncode != 0:
-        raise RuntimeError(f"Judge failed with exit code {result.returncode}")
+def assemble_records(
+    predictions: list[dict[str, Any]],
+    args: argparse.Namespace,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    template = PROMPT_FILE.read_text(encoding="utf-8")
+    records: list[dict[str, Any]] = []
+    task_inventory: list[dict[str, Any]] = []
 
-
-def parse_correct(response_text: str) -> tuple[bool | None, str]:
-    match = re.search(r"<correct>\s*(yes|no)\s*</correct>", response_text, re.I)
-    if match:
-        value = match.group(1).lower()
-        correct = value in {"yes"}
-        reason_match = re.search(r"<reason>\s*(.*?)\s*</reason>", response_text, re.I | re.S)
-        reason = reason_match.group(1).strip() if reason_match else "No reason"
-        return correct, reason
-    return None, f"Unparseable: {response_text[:100]}"
-
-
-def summarize(verdicts_path: Path, out_summary: Path) -> dict[str, Any]:
-    rows = read_jsonl(verdicts_path) if verdicts_path.is_file() else []
-    
-    # Group by task_id
-    tasks: dict[str, list[tuple[int, bool | None, str]]] = {}
-    for out in rows:
-        record = out.get("record", {}) if isinstance(out.get("record"), dict) else {}
-        task_id = str(record.get("task_id", "unknown"))
-        step_num = int(record.get("step_num", 0))
-        response = out.get("response_text", "")
-        correct, reason = parse_correct(response)
-        
-        if task_id not in tasks:
-            tasks[task_id] = []
-        tasks[task_id].append((step_num, correct, reason))
-    
-    # Compute task-level metrics
-    task_stats = []
-    total_steps = 0
-    correct_steps = 0
-    
-    for task_id, steps in sorted(tasks.items()):
-        valid_steps = [(s, c) for s, c, _ in steps if c is not None]
-        if not valid_steps:
+    for prediction in predictions:
+        task_id = prediction["task_id"]
+        inventory = {"task_id": task_id, "expected_steps": 0, "status": "ok"}
+        task_inventory.append(inventory)
+        run_dir = Path(str(prediction.get("run_dir") or ""))
+        if not run_dir.is_dir():
+            inventory["status"] = "no_run_data"
             continue
-        
-        step_correct = sum(1 for _, c in valid_steps if c)
-        step_total = len(valid_steps)
-        task_accuracy = step_correct / step_total
-        total_steps += step_total
-        correct_steps += step_correct
-        
-        task_stats.append({
-            "task_id": task_id,
-            "num_steps": step_total,
-            "correct_steps": step_correct,
-            "step_correctness": task_accuracy,
-        })
-    
-    overall_acc = (correct_steps / total_steps) if total_steps else None
-    
+        tool_use_list = common.load_tool_use_list(run_dir)
+        image_index = common.load_image_index(run_dir)
+        if tool_use_list is None or image_index is None:
+            inventory["status"] = "no_run_data"
+            continue
+        valid_entries = [
+            (raw_index, entry)
+            for raw_index, entry in enumerate(tool_use_list)
+            if entry.get("tool_name") not in common.EXCLUDED_TOOLS
+        ]
+        if not valid_entries:
+            inventory["status"] = "no_valid_steps"
+            continue
+
+        index_map = common.image_map(run_dir, image_index)
+        question = str(prediction.get("question") or "")
+        gold_answer = str(prediction.get("gold_answer") or "")
+        category = common.category_from_prediction(prediction)
+        inventory["expected_steps"] = len(valid_entries)
+
+        for step_number, (raw_index, entry) in enumerate(valid_entries, start=1):
+            sample_id = f"{task_id}__step{step_number}"
+            records.append(
+                {
+                    "judge_schema_version": common.JUDGE_SCHEMA_VERSION,
+                    "sample_id": sample_id,
+                    "task_id": task_id,
+                    "run_model": args.model,
+                    "protocol": args.protocol,
+                    "metric": "correctness",
+                    "step_num": step_number,
+                    "raw_step_index": raw_index,
+                    "tool_name": entry.get("tool_name"),
+                    "category": category,
+                    "prompt_text": build_prompt(
+                        question=question,
+                        gold_answer=gold_answer,
+                        tool_use_list=tool_use_list,
+                        entry=entry,
+                        step_number=step_number,
+                        total_steps=len(valid_entries),
+                        index_map=index_map,
+                        template=template,
+                    ),
+                    "images": common.correctness_images(run_dir, index_map, entry),
+                }
+            )
+
+    return records, task_inventory
+
+
+def summarize(
+    verdicts_path: Path,
+    records: list[dict[str, Any]],
+    task_inventory: list[dict[str, Any]],
+    out_summary: Path,
+) -> dict[str, Any]:
+    outputs = common.index_judge_outputs(verdicts_path)
+    per_task: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    correct_sum = 0
+    responded = 0
+    parsed = 0
+
+    for record in records:
+        output = outputs.get(record["sample_id"])
+        output_schema_valid = bool(
+            output
+            and common.output_record(output).get("judge_schema_version") == common.JUDGE_SCHEMA_VERSION
+        )
+        response_text = str(output.get("response_text") or "") if output_schema_valid else ""
+        score, reason = parse_score(response_text) if output_schema_valid else (None, "")
+        responded += int(output_schema_valid)
+        if score is not None:
+            parsed += 1
+            correct_sum += score
+        per_task[record["task_id"]].append(
+            {
+                "step_num": record["step_num"],
+                "raw_step_index": record["raw_step_index"],
+                "tool_name": record["tool_name"],
+                "responded": output_schema_valid,
+                "parsed": score is not None,
+                "score": score,
+                "reason": reason,
+            }
+        )
+
+    task_details: list[dict[str, Any]] = []
+    inventory_by_id = {item["task_id"]: item for item in task_inventory}
+    for task_id in sorted(inventory_by_id):
+        steps = sorted(per_task.get(task_id, []), key=lambda item: item["step_num"])
+        parsed_steps = [step for step in steps if step["score"] is not None]
+        task_correct = sum(int(step["score"]) for step in parsed_steps)
+        expected_steps = int(inventory_by_id[task_id]["expected_steps"])
+        task_details.append(
+            {
+                **inventory_by_id[task_id],
+                "responded_steps": sum(int(step["responded"]) for step in steps),
+                "parsed_steps": len(parsed_steps),
+                "correct_steps": task_correct,
+                "correctness_parsed_only": common.safe_ratio(task_correct, len(parsed_steps)),
+                "correctness_all_denominator": common.safe_ratio(task_correct, expected_steps),
+                "steps": steps,
+            }
+        )
+
+    expected_steps = len(records)
+    parsed_accuracy = common.safe_ratio(correct_sum, parsed)
+    all_accuracy = common.safe_ratio(correct_sum, expected_steps)
     summary = {
-        "total_tasks": len(tasks),
-        "total_steps": total_steps,
-        "correct_steps": correct_steps,
-        "overall_step_correctness": overall_acc,
+        "metric": "step_correctness",
+        "score_range": [0, 1],
+        "coverage": {
+            "expected_tasks": len(task_inventory),
+            "tasks_with_expected_steps": sum(item["expected_steps"] > 0 for item in task_inventory),
+            "expected_steps": expected_steps,
+            "requested_steps": expected_steps,
+            "responded_steps": responded,
+            "parsed_steps": parsed,
+            "missing_or_unparsed_steps": expected_steps - parsed,
+        },
+        "parsed_only": {
+            "denominator": parsed,
+            "correct_steps": correct_sum,
+            "step_correctness": parsed_accuracy,
+        },
+        "all_denominator": {
+            "denominator": expected_steps,
+            "correct_steps": correct_sum,
+            "missing_or_parse_failure_score": 0,
+            "step_correctness": all_accuracy,
+        },
         "verdicts_path": str(verdicts_path),
     }
-    
-    detail_path = verdicts_path.with_name("correctness_verdicts_detail.jsonl")
-    with detail_path.open("w", encoding="utf-8") as f:
-        for stat in task_stats:
-            f.write(json.dumps(stat, ensure_ascii=False) + "\n")
-    
-    write_json(out_summary, summary)
-    print(f"[summary] step_correctness={overall_acc:.4f} correct={correct_steps}/{total_steps}")
+    common.write_jsonl(verdicts_path.with_name("correctness_verdicts_detail.jsonl"), task_details)
+    common.write_json(out_summary, summary)
+    print(
+        "[summary] "
+        f"parsed_only={common.metric_text(parsed_accuracy)} "
+        f"all={common.metric_text(all_accuracy)} parsed={parsed}/{expected_steps}"
+    )
     return summary
 
 
-def write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--protocol", required=True, choices=["tool", "tool-search", "tool_search"])
+    parser.add_argument("--predictions-dir", type=Path, required=True)
+    parser.add_argument("--predict", help="Explicit predictions filename")
+    parser.add_argument("--judge-model", required=True)
+    parser.add_argument("--judge-api", required=True, choices=common.JUDGE_APIS)
+    parser.add_argument("--base-url", default="", help="Optional transport base URL")
+    parser.add_argument("--judge-ak-file", type=Path, required=True)
+    parser.add_argument("--python-bin", default=os.environ.get("PYTHON_BIN", sys.executable))
+    parser.add_argument("--tool", type=Path, default=SCRIPT_DIR.parent / "tools" / "request_llm_tool.py")
+    parser.add_argument("--max-tokens", type=int, default=4096)
+    parser.add_argument("--concurrency", type=int, default=5)
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--task-id")
+    return parser.parse_args()
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--model", required=True)
-    ap.add_argument("--protocol", required=True, choices=["tool", "tool_search"])
-    ap.add_argument("--predictions-dir", type=Path, required=True)
-    ap.add_argument("--predict", type=str, help="Prediction filename pattern")
-    ap.add_argument("--reference-trace", type=Path, required=True)
-    ap.add_argument("--judge-model", required=True)
-    ap.add_argument("--judge-api", required=True, choices=["openai-chat", "anthropic-messages"])
-    ap.add_argument("--base-url", default="", help="Judge base URL")
-    ap.add_argument("--judge-ak-file", type=Path, required=True)
-    ap.add_argument("--python-bin", default=os.environ.get("PYTHON_BIN", "python"))
-    ap.add_argument("--tool", type=Path, default=SCRIPT_DIR.parent / "tools" / "request_llm_tool.py")
-    ap.add_argument("--max-tokens", type=int, default=4096)
-    ap.add_argument("--concurrency", type=int, default=5)
-    args = ap.parse_args()
-    
-    pred_name = args.predict or f"{args.model}_{args.protocol}_predictions.jsonl"
-    pred_path = args.predictions_dir / pred_name
-    
+def main() -> None:
+    args = parse_args()
+    args.protocol = common.normalize_protocol(args.protocol)
+    pred_path = common.prediction_path(args.predictions_dir, args.model, args.protocol, args.predict)
     if not pred_path.is_file():
         raise SystemExit(f"Predictions not found: {pred_path}")
-    
-    ref_traces = read_jsonl(args.reference_trace)
-    
-    predictions = read_jsonl(pred_path)
-    all_judge_inputs = []
-    
-    for pred in predictions:
-        ref = next((r for r in ref_traces if r.get("task_id") == pred.get("task_id")), {})
-        judge_inputs = build_judge_inputs(pred, ref)
-        all_judge_inputs.extend(judge_inputs)
-    
-    judge_label = f"{args.judge_model}".replace("/", "_")
-    out_base = SCRIPT_DIR.parent / "eval_results" / "judge_reference" / args.protocol / args.model / "correctness"
-    out_base.mkdir(parents=True, exist_ok=True)
-    
-    judge_input = out_base / "judge_input.jsonl"
-    with judge_input.open("w", encoding="utf-8") as f:
-        for rec in all_judge_inputs:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    
-    judge_output = out_base / "judge_raw.jsonl"
-    run_judge(judge_input, judge_output, args)
-    
-    out_summary = out_base / "summary.json"
-    summarize(judge_output, out_summary)
+    predictions = common.select_predictions(
+        common.read_jsonl(pred_path), task_id=args.task_id, limit=args.limit
+    )
+    records, task_inventory = assemble_records(predictions, args)
+
+    out_dir = EVAL_RESULTS_DIR / "judge_reference" / args.protocol / args.model / "correctness"
+    input_path = out_dir / "judge_input_v1.jsonl"
+    output_path = out_dir / "judge_raw_v1.jsonl"
+    common.write_jsonl(input_path, records)
+    if records:
+        common.run_judge(
+            input_path=input_path,
+            output_path=output_path,
+            python_bin=args.python_bin,
+            tool=args.tool,
+            judge_api=args.judge_api,
+            judge_model=args.judge_model,
+            judge_ak_file=args.judge_ak_file,
+            base_url=args.base_url,
+            max_tokens=args.max_tokens,
+            concurrency=args.concurrency,
+            image_detail="high",
+        )
+    summarize(output_path, records, task_inventory, out_dir / "summary.json")
 
 
 if __name__ == "__main__":

@@ -36,12 +36,7 @@ from atomic_toolbox_tool_search import (
 from common_utils import ensure_dir, read_json, write_json, image_to_data_url, utc_ts, get_native_image_params
 from dataset_utils import resolve_dataset_root, resolve_image_path
 from gemini_native_compat import DEFAULT_GEMINI_AK_FILE, DEFAULT_GEMINI_BASE_URL, make_gemini_client
-from openai_cost_utils import (
-    NewAPICostTracker,
-    add_usage,
-    build_chat_completion_kwargs,
-    summarize_cost,
-)
+from openai_utils import add_usage, build_chat_completion_kwargs
 
 IMAGE_TOOLS = set(get_image_tool_names())
 DEFAULT_TOOL_NAMES = get_default_tool_names()
@@ -330,7 +325,7 @@ def run_one(
     image_quality: int = 95,
     image_max_size_mb: float = 3.5,
 ) -> Dict[str, Any]:
-    """Run atomic tools mode for one task with multi-turn conversation."""
+    """Run tool-search mode for one task with multi-turn conversation."""
     
     task_cfg = read_json(task_json)
     img_path_result = resolve_image_path(task_json, task_cfg, dataset_root, images_dir)
@@ -395,8 +390,6 @@ def run_one(
 
     tool_use_list: List[Dict[str, Any]] = []
     usage = {"api_calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-    cost_tracker = NewAPICostTracker.from_env(model=model)
-    api_request_costs: List[Dict[str, Any]] = []
     tool_calls_total = 0
     final_answer = ""
     all_warnings: List[str] = []
@@ -418,20 +411,10 @@ def run_one(
         messages.append({"role": "user", "content": prompt_text})
         conversation_history.append({"role": "user", "content": f"[System request] {prompt_text}"})
 
-    def _chat_completion(label: str, **api_kwargs: Any) -> Any:
-        started_at = time.time()
+    def _chat_completion(_label: str, **api_kwargs: Any) -> Any:
         resp = client.chat.completions.create(**api_kwargs)
-        ended_at = time.time()
         usage["api_calls"] += 1
         add_usage(usage, resp)
-        api_request_costs.append(
-            cost_tracker.record_chat_completion(
-                resp=resp,
-                started_at=started_at,
-                ended_at=ended_at,
-                label=label,
-            )
-        )
         return resp
 
     for turn in range(max_rounds):
@@ -764,13 +747,11 @@ def run_one(
     run_meta = {
         "task_id": task_cfg.get("task_id", ""),
         "task_file": str(task_json.resolve()),
-        "mode": "atomic",
+        "mode": "tool_search",
         "driver": "tools",
         "model": model,
         "temperature": temperature,
         "usage": usage,
-        "api_request_costs": api_request_costs,
-        "cost_summary": summarize_cost(api_request_costs),
         "effective_tool_calls": len(tool_use_list),
         "total_images": len(state.images),
         "paths": {
@@ -800,7 +781,7 @@ def main():
     ap.add_argument("--task_dir", type=str, default="")
     ap.add_argument("--dataset_root", type=str, default="")
     ap.add_argument("--images_dir", type=str, default="")
-    ap.add_argument("--out_dir", type=str, default="", help="Output directory. Default: runs/atomic/{model_name}")
+    ap.add_argument("--out_dir", type=str, default="", help="Output directory. Default: runs/tool_search/{model_name}")
     ap.add_argument("--model", type=str, default="gpt-4o-mini")
     ap.add_argument("--temperature", type=float, default=0.0)
     
@@ -817,13 +798,6 @@ def main():
     ap.add_argument("--base_url", type=str, default=DEFAULT_GEMINI_BASE_URL)
     ap.add_argument("--api_config", type=str, default="")
     ap.add_argument("--ak_file", type=str, default=DEFAULT_GEMINI_AK_FILE)
-    ap.add_argument(
-        "--api_format",
-        choices=("native", "openai"),
-        default="native",
-        help="Gemini transport format. Tool-search Gemini currently supports only native generateContent.",
-    )
-
     # Image settings
     ap.add_argument("--max_image_pixels", type=int, default=8192*8192)
     ap.add_argument("--image_quality", type=int, default=95)
@@ -836,9 +810,6 @@ def main():
     ap.add_argument("--max_tasks", type=int, default=0, help="Max tasks to process (0 = unlimited)")
 
     args = ap.parse_args()
-    if args.api_format != "native":
-        raise SystemExit("atomic-with-tool-search/run_atomic_tools_gemini.py supports only --api_format native")
-
     client = make_gemini_client(
         api_key=args.api_key or None,
         base_url=args.base_url or None,
@@ -866,7 +837,7 @@ def main():
     else:
         # Sanitize model name for directory (replace / with _)
         model_name = args.model.replace("/", "_").replace(":", "_")
-        out_dir = Path(f"runs/atomic/{model_name}")
+        out_dir = Path(f"runs/tool_search/{model_name}")
     
     # Apply sharding if specified (contiguous blocks, not interleaved)
     if args.num_shards > 1:

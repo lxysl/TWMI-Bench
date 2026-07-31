@@ -19,16 +19,14 @@ import sys
 from pathlib import Path
 
 THIS_DIR = Path(__file__).resolve().parent
-AGENTIC_DIR = THIS_DIR.parent
-sys.path.insert(0, str(AGENTIC_DIR))
+REPO_ROOT = THIS_DIR.parent
+sys.path.insert(0, str(REPO_ROOT))
 
 from cli.registry import (  # noqa: E402
-    DEFAULT_ANTHROPIC_BASE_URL,
     DEFAULT_GEMINI_BASE_URL,
-    DEFAULT_OPENAI_BASE_URL,
     ModelSpec,
     ProtocolSpec,
-    ROOT,
+    REPO_ROOT as REGISTRY_ROOT,
     default_predictions_jsonl,
     default_run_dir,
     default_summary_json,
@@ -48,15 +46,17 @@ def parse_args() -> argparse.Namespace:
                     help="Flat task directory built by `cli.prepare`.")
     ap.add_argument("--dataset-root", type=Path, default=None,
                     help="Root directory for resolving relative image paths in task JSONs. "
-                         "Default: parent of this repository.")
+                         "Default: repository root.")
     ap.add_argument("--out-dir", type=Path, default=None,
                     help="Override per-task run dir. Default: eval_results/<protocol>/<slug><suffix>.")
-    ap.add_argument("--temperature", type=float, default=0.0,
-                    help="Sampling temperature.")
+    ap.add_argument("--base-url", default=None,
+                    help="Explicit API base URL override. Registered models otherwise use their official endpoint.")
+    ap.add_argument("--temperature", type=float, default=None,
+                    help="Sampling temperature. Defaults to the model registry, then 0.0.")
     ap.add_argument(
         "--reasoning-effort",
         choices=("none", "low", "medium", "high", "xhigh", "api-default"),
-        default="high",
+        default=None,
         help="Reasoning effort for OpenAI-compatible reasoning models. "
              "Defaults to the model registry value, then high. Use api-default to omit the field.",
     )
@@ -71,7 +71,7 @@ def parse_args() -> argparse.Namespace:
     ap.add_argument("--task-delay", type=float, default=None,
                     help="Override protocol's default task_delay (seconds).")
     # Unified image policy passed to every runner (all 4 model kinds get identical
-    # images → fair comparison). Defaults cap each image at <=4.5MB JPEG q95 while
+    # images → fair comparison). Defaults cap each image at <=3.5MB JPEG q95 while
     # preserving full resolution; small images stay original/lossless.
     ap.add_argument("--image-max-size-mb", type=float, default=3.5,
                     help="Per-image size cap in MB before JPEG compression kicks in.")
@@ -85,12 +85,6 @@ def parse_args() -> argparse.Namespace:
                     help="Print supported models and protocols, then exit.")
     ap.add_argument("--dry-run", action="store_true",
                     help="Print the command that would be executed and exit.")
-    ap.add_argument(
-        "--gemini-api-format",
-        choices=("native", "openai"),
-        default="native",
-        help="Gemini transport for kind=gemini.",
-    )
     return ap.parse_args()
 
 
@@ -102,13 +96,6 @@ def runner_for(spec: ModelSpec, proto: ProtocolSpec) -> Path:
             rel = proto.runner_api
         else:
             raise ValueError(f"Unknown api_transport for {spec.alias}: {spec.api_transport!r}")
-    elif spec.kind == "anthropic":
-        rel = proto.runner_anthropic
-        if not rel:
-            raise ValueError(
-                f"Protocol {proto.name!r} has no Claude (Anthropic) runner. "
-                f"Cannot run model {spec.alias!r} with this protocol."
-            )
     elif spec.kind == "gemini":
         rel = proto.runner_gemini
         if not rel:
@@ -125,7 +112,7 @@ def runner_for(spec: ModelSpec, proto: ProtocolSpec) -> Path:
             raise ValueError(f"Unknown local model real_id: {spec.real_id}")
     else:
         raise ValueError(f"Unknown model kind: {spec.kind}")
-    return AGENTIC_DIR / rel
+    return REPO_ROOT / rel
 
 
 def aggregate_paths_for_out_dir(proto: ProtocolSpec, out_dir: Path) -> tuple[Path, Path]:
@@ -148,13 +135,17 @@ def build_command(args: argparse.Namespace, spec: ModelSpec, proto: ProtocolSpec
 
     task_delay = args.task_delay
     if task_delay is None:
-        # api + anthropic + gemini are remote, rate-limit-prone → use the api delay;
-        # only local (thyme/deepeyes) uses the local delay.
+        # API and Gemini models are remote and rate-limit-prone; only local
+        # models use the local delay.
         task_delay = proto.default_task_delay_local if spec.kind == "local" else proto.default_task_delay_api
 
-    temperature = spec.default_temperature if spec.default_temperature >= 0 else args.temperature
+    temperature = (
+        args.temperature
+        if args.temperature is not None
+        else spec.default_temperature if spec.default_temperature >= 0 else 0.0
+    )
     dataset_root = (args.dataset_root.expanduser().resolve()
-                    if args.dataset_root is not None else ROOT)
+                    if args.dataset_root is not None else REGISTRY_ROOT)
     cmd: list[str] = [
         python_bin, str(runner),
         "--task_dir", str(task_dir),
@@ -192,7 +183,12 @@ def build_command(args: argparse.Namespace, spec: ModelSpec, proto: ProtocolSpec
         ]
 
     if spec.kind == "api":
-        base_url = spec.base_url or os.environ.get("OPENAI_BASE_URL") or DEFAULT_OPENAI_BASE_URL
+        base_url = args.base_url or spec.base_url or os.environ.get("OPENAI_BASE_URL", "")
+        if not base_url:
+            raise ValueError(
+                f"Model {spec.alias!r} has no registered official endpoint. "
+                "Set OPENAI_BASE_URL explicitly."
+            )
         api_key = os.environ.get("OPENAI_API_KEY") or ""
         cmd += [
             "--model", spec.real_id,
@@ -201,43 +197,20 @@ def build_command(args: argparse.Namespace, spec: ModelSpec, proto: ProtocolSpec
         ]
         reasoning_effort = args.reasoning_effort or spec.default_reasoning_effort or "high"
         cmd += ["--reasoning_effort", reasoning_effort]
-    elif spec.kind == "anthropic":
-        # Claude-native endpoint + its own key. Pass --ak_file (a path) rather
-        # than --api_key so the secret never lands in the process argv. The
-        # runner appends "/v1/messages" to base_url, so pass it without /v1.
-        ak_file = os.environ.get("ANTHROPIC_AK_FILE", "")
-        base_url = os.environ.get("ANTHROPIC_BASE_URL") or DEFAULT_ANTHROPIC_BASE_URL
+    elif spec.kind == "gemini":
+        ak_file = os.environ.get("GEMINI_AK_FILE", "").strip()
+        base_url = (
+            args.base_url
+            or spec.base_url
+            or os.environ.get("GEMINI_BASE_URL")
+            or DEFAULT_GEMINI_BASE_URL
+        )
         cmd += [
             "--model", spec.real_id,
-            "--ak_file", str(Path(ak_file)),
             "--base_url", base_url,
         ]
-    elif spec.kind == "gemini":
-        # Gemini uses file-path based secret passing for both native and
-        # OpenAI-compatible transports so keys never appear in argv/dry-run logs.
-        if args.gemini_api_format == "openai":
-            ak_file = os.environ.get("GEMINI_OPENAI_AK_FILE", "")
-            base_url = (
-                os.environ.get("GEMINI_OPENAI_BASE_URL")
-                or os.environ.get("OPENAI_BASE_URL")
-                or spec.base_url
-                or DEFAULT_OPENAI_BASE_URL
-            )
-            cmd += [
-                "--model", spec.real_id,
-                "--ak_file", str(Path(ak_file)),
-                "--base_url", base_url,
-                "--api_format", "openai",
-            ]
-        else:
-            ak_file = os.environ.get("GEMINI_AK_FILE", "")
-            base_url = spec.base_url or os.environ.get("GEMINI_BASE_URL") or DEFAULT_GEMINI_BASE_URL
-            cmd += [
-                "--model", spec.real_id,
-                "--ak_file", str(Path(ak_file)),
-                "--base_url", base_url,
-                "--api_format", "native",
-            ]
+        if ak_file:
+            cmd += ["--ak_file", ak_file]
     else:
         if not spec.model_path:
             raise ValueError(f"Local model {spec.alias} has no model_path in registry.")
@@ -267,7 +240,7 @@ def main() -> None:
                if args.out_dir is not None else default_run_dir(proto, spec))
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    python_bin = os.environ.get("PYTHON_BIN") or "python"
+    python_bin = sys.executable
 
     try:
         cmd = build_command(args, spec, proto, task_dir, out_dir, python_bin)
@@ -288,9 +261,9 @@ def main() -> None:
 
     env = os.environ.copy()
     # Make sure imports inside the runners can find sibling modules.
-    env["PYTHONPATH"] = f"{AGENTIC_DIR}:{AGENTIC_DIR / 'utils'}:{env.get('PYTHONPATH', '')}".rstrip(":")
+    env["PYTHONPATH"] = f"{REPO_ROOT}:{REPO_ROOT / 'utils'}:{env.get('PYTHONPATH', '')}".rstrip(":")
 
-    rc = subprocess.run(cmd, env=env, cwd=str(AGENTIC_DIR)).returncode
+    rc = subprocess.run(cmd, env=env, cwd=str(REPO_ROOT)).returncode
     if rc != 0:
         raise SystemExit(rc)
 

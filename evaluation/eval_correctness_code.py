@@ -1,261 +1,368 @@
 #!/usr/bin/env python3
-"""Code protocol step/correctness evaluation (0-1 per turn) using judge API.
+"""Evaluate each code-protocol image-processing round for correctness."""
 
-Evaluates each code generation turn for correctness by comparing against reference trace steps.
-适用于 Code 协议的逐轮正确性评估。
-
-Usage:
-    python -m evaluation.eval_correctness_code \
-        --model qwen3.5-397b-a17b --protocol code \
-        --predictions-dir eval_results/code \
-        --reference-trace reference_trace.jsonl \
-        --judge-model qwen3.5-397b-a17b \
-        --judge-api openai-chat \
-        --base-url https://dashscope.aliyuncs.com/compatible-mode/v1 \
-        --judge-ak-file dashscope_ak_file.txt
-"""
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
-import subprocess
+import sys
+from collections import defaultdict
 from pathlib import Path
 from typing import Any
 
+try:
+    from . import eval_general_common as common
+except ImportError:
+    import eval_general_common as common
+
 
 SCRIPT_DIR = Path(__file__).resolve().parent
+PROMPT_FILE = SCRIPT_DIR / "prompts" / "correctness_perturn_general.txt"
+EVAL_RESULTS_DIR = SCRIPT_DIR.parent / "eval_results"
 
 
-def read_jsonl(path: Path) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    with path.open("r", encoding="utf-8") as f:
-        for line in f:
-            line = line.strip()
-            if line:
-                rows.append(json.loads(line))
-    return rows
+def parse_score(response_text: str) -> tuple[int | None, str]:
+    matches = re.findall(r"<score>\s*(\d+)\s*</score>", response_text or "", re.I)
+    if matches:
+        score = int(matches[-1])
+        if score in (0, 1):
+            return score, common.tagged_reason(response_text)
+    return None, common.tagged_reason(response_text)
 
 
-_CODE_FILE_RE = re.compile(r"model_code_turn_(\d+)\.py$")
-
-
-def load_code_turns(model_answer: dict[str, Any]) -> list[dict[str, Any]]:
-    """Load per-turn code + execution output from the run directory."""
-    run_dir = model_answer.get("run_dir")
-    turns: list[dict[str, Any]] = []
-    if not run_dir:
-        return turns
-    run_path = Path(run_dir)
-    for p in sorted(run_path.glob("model_code_turn_*.py")):
-        m = _CODE_FILE_RE.search(p.name)
-        if not m:
-            continue
-        turn_idx = int(m.group(1))
-        stdout_p = run_path / f"exec_stdout_turn_{turn_idx}.txt"
-        stderr_p = run_path / f"exec_stderr_turn_{turn_idx}.txt"
-        turns.append({
-            "turn_num": turn_idx,
-            "code": p.read_text(encoding="utf-8"),
-            "stdout": stdout_p.read_text(encoding="utf-8") if stdout_p.is_file() else "",
-            "stderr": stderr_p.read_text(encoding="utf-8") if stderr_p.is_file() else "",
-        })
-    turns.sort(key=lambda t: t["turn_num"])
-    return turns
-
-
-def build_judge_inputs(model_answer: dict[str, Any], ref_trace: dict[str, Any]) -> list[dict[str, Any]]:
-    """Build judge input for each code turn."""
-    question = str(model_answer.get("question") or "")
-    gold_answer = str(model_answer.get("gold_answer") or "")
-    task_id = str(model_answer.get("task_id", "unknown"))
-
-    turns = load_code_turns(model_answer)
-
-    judge_inputs = []
-    for turn in turns:
-        prompt_text = f"""Task ID: {task_id}
-Question: {question}
-Gold Answer: {gold_answer}
-
-Model Turn {turn['turn_num']}:
-"""
-        lines = turn['code'].split('\n')[:60]
-        prompt_text += "```python\n" + "\n".join(lines)
-        if len(turn['code'].split('\n')) > 60:
-            prompt_text += "\n... (truncated)"
-        prompt_text += "\n```\n"
-        if turn['stdout'].strip():
-            prompt_text += f"\nExecution stdout (truncated):\n{turn['stdout'][:800]}\n"
-        if turn['stderr'].strip():
-            prompt_text += f"\nExecution stderr (truncated):\n{turn['stderr'][:400]}\n"
-        
-        prompt_text += """
-Is this turn correct? Judge whether:
-1. The code/logic is appropriate for answering the question
-2. The code executed successfully and achieved its intended effect
-3. This step would help achieve the gold answer
-
-Respond <correct>yes</correct> or <correct>no</correct>, then <reason>Your reasoning</reason>.
-"""
-        judge_inputs.append({
-            "sample_id": f"{task_id}__turn{turn['turn_num']}",
-            "prompt_text": prompt_text,
-            "record": {"task_id": task_id, "turn_num": turn['turn_num']},
-        })
-    
-    return judge_inputs
-
-
-def run_judge(input_path: Path, output_path: Path, args: argparse.Namespace) -> None:
-    cmd = [
-        args.python_bin,
-        str(args.tool),
-        "--input-jsonl", str(input_path),
-        "--output-jsonl", str(output_path),
-        "--prompt", "{{prompt_text}}",
-        "--id-field", "sample_id",
-        "--api", args.judge_api,
-        "--model", args.judge_model,
-        "--ak-file", str(args.judge_ak_file),
-        "--max-tokens", str(args.max_tokens),
-        "--concurrency", str(args.concurrency),
+def truncate_inputs(candidates: list[dict[str, Any]], max_generated: int) -> tuple[list[dict[str, Any]], bool]:
+    if max_generated <= 0:
+        return candidates, False
+    generated = [candidate for candidate in candidates if not common.is_original(candidate["entry"])]
+    if len(generated) <= max_generated:
+        return candidates, False
+    kept_positions = {candidate["pos"] for candidate in generated[-max_generated:]}
+    kept = [
+        candidate
+        for candidate in candidates
+        if common.is_original(candidate["entry"]) or candidate["pos"] in kept_positions
     ]
-    if args.base_url:
-        suffix = "/responses" if args.judge_api == "openai-responses" else "/chat/completions"
-        cmd += ["--endpoint", args.base_url.rstrip("/") + suffix]
-    
-    print(f"[judge] Running correctness judge on {output_path}")
-    result = subprocess.run(cmd)
-    if result.returncode != 0:
-        raise RuntimeError(f"Judge failed with exit code {result.returncode}")
+    return kept, True
 
 
-def parse_correct(response_text: str) -> tuple[bool | None, str]:
-    match = re.search(r"<correct>\s*(yes|no)\s*</correct>", response_text, re.I)
-    if match:
-        value = match.group(1).lower()
-        correct = value in {"yes"}
-        reason_match = re.search(r"<reason>\s*(.*?)\s*</reason>", response_text, re.I | re.S)
-        reason = reason_match.group(1).strip() if reason_match else "No reason"
-        return correct, reason
-    return None, f"Unparseable: {response_text[:100]}"
+def format_op_hints(histogram: dict[str, int]) -> str:
+    if not histogram:
+        return "(none detected)"
+    return ", ".join(
+        f"{operation}×{count}"
+        for operation, count in sorted(histogram.items(), key=lambda item: (-item[1], item[0]))
+    )
 
 
-def summarize(verdicts_path: Path, out_summary: Path) -> dict[str, Any]:
-    rows = read_jsonl(verdicts_path) if verdicts_path.is_file() else []
-    
-    # Group by task_id
-    tasks: dict[str, list[tuple[int, bool | None, str]]] = {}
-    for out in rows:
-        record = out.get("record", {}) if isinstance(out.get("record"), dict) else {}
-        task_id = str(record.get("task_id", "unknown"))
-        turn_num = int(record.get("turn_num", 0))
-        response = out.get("response_text", "")
-        correct, reason = parse_correct(response)
-        
-        if task_id not in tasks:
-            tasks[task_id] = []
-        tasks[task_id].append((turn_num, correct, reason))
-    
-    # Compute task-level metrics
-    task_stats = []
-    total_turns = 0
-    correct_turns = 0
-    
-    for task_id, turns in sorted(tasks.items()):
-        valid_turns = [(t, c) for t, c, _ in turns if c is not None]
-        if not valid_turns:
+def build_prompt(
+    *,
+    question: str,
+    gold_answer: str,
+    turn: int,
+    turn_code: str,
+    operation_histogram: dict[str, int],
+    inputs: list[dict[str, Any]],
+    inputs_truncated: bool,
+    outputs: list[dict[str, Any]],
+    outputs_truncated: bool,
+    total_outputs: int,
+    round_index: int,
+    total_rounds: int,
+    template: str,
+) -> str:
+    manifest: list[str] = []
+    image_position = 0
+    for candidate in inputs:
+        manifest.append(
+            f"[{common.col_label(image_position)}] Input (available before this round) — "
+            f"image_index={candidate['index']} ({candidate.get('label', '')})"
+        )
+        image_position += 1
+    if inputs_truncated:
+        manifest.append("(Note: some earlier generated inputs were truncated for cost.)")
+    for candidate in outputs:
+        manifest.append(
+            f"[{common.col_label(image_position)}] Output of THIS round — "
+            f"image_index={candidate['index']} ({candidate.get('label', '')})"
+        )
+        image_position += 1
+    if outputs_truncated:
+        manifest.append(
+            f"(Note: this round produced {total_outputs} outputs; showing {len(outputs)} of them.)"
+        )
+    return template.format(
+        question=question,
+        gold_answer=gold_answer,
+        round_index=round_index,
+        total_rounds=total_rounds,
+        turn=turn,
+        op_hints=format_op_hints(operation_histogram),
+        turn_code=turn_code,
+        image_manifest="\n".join(manifest),
+        tool_names_with_short_desc=common.format_tool_list(),
+    )
+
+
+def assemble_records(
+    predictions: list[dict[str, Any]],
+    args: argparse.Namespace,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    template = PROMPT_FILE.read_text(encoding="utf-8")
+    records: list[dict[str, Any]] = []
+    expected_turns: list[dict[str, Any]] = []
+    task_inventory: list[dict[str, Any]] = []
+
+    for prediction in predictions:
+        task_id = prediction["task_id"]
+        inventory = {"task_id": task_id, "expected_turns": 0, "status": "ok"}
+        task_inventory.append(inventory)
+        run_dir = Path(str(prediction.get("run_dir") or ""))
+        if not run_dir.is_dir():
+            inventory["status"] = "no_run_data"
             continue
-        
-        turn_correct = sum(1 for _, c in valid_turns if c)
-        turn_total = len(valid_turns)
-        turn_accuracy = turn_correct / turn_total
-        total_turns += turn_total
-        correct_turns += turn_correct
-        
-        task_stats.append({
-            "task_id": task_id,
-            "num_turns": turn_total,
-            "correct_turns": turn_correct,
-            "turn_correctness": turn_accuracy,
-        })
-    
-    overall_acc = (correct_turns / total_turns) if total_turns else None
-    
+        image_index = common.load_image_index(run_dir)
+        if image_index is None:
+            inventory["status"] = "no_run_data"
+            continue
+        resolved = common.resolve_image_index(run_dir, image_index)
+        generated = [
+            item
+            for item in resolved
+            if not common.is_original(item["entry"]) and common.gen_turn_of(item["entry"]) is not None
+        ]
+        if not generated:
+            inventory["status"] = "no_generated_images"
+            continue
+
+        generated_by_turn: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for item in generated:
+            turn = common.gen_turn_of(item["entry"])
+            if turn is not None:
+                generated_by_turn[turn].append(item)
+        turns = sorted(generated_by_turn)
+        inventory["expected_turns"] = len(turns)
+        operation_histograms = common.load_ophist_by_turn(run_dir)
+        question = str(prediction.get("question") or "")
+        gold_answer = str(prediction.get("gold_answer") or "")
+        category = common.category_from_prediction(prediction)
+
+        for round_index, turn in enumerate(turns, start=1):
+            sample_id = f"{task_id}__turn{turn}"
+            expected = {
+                "sample_id": sample_id,
+                "task_id": task_id,
+                "turn_num": turn,
+                "round_index": round_index,
+                "category": category,
+                "requested": False,
+                "unrequested_reason": None,
+            }
+            expected_turns.append(expected)
+            wrapped_code = common.load_turn_code(run_dir, turn)
+            if wrapped_code is None:
+                expected["unrequested_reason"] = "missing_code_file"
+                continue
+            turn_code = common.render_turn_code(run_dir, turn, wrapped_code)
+            if turn_code is None:
+                expected["unrequested_reason"] = "raw_model_code_unrecoverable"
+                continue
+
+            inputs = [
+                item
+                for item in resolved
+                if common.is_original(item["entry"])
+                or (
+                    common.gen_turn_of(item["entry"]) is not None
+                    and common.gen_turn_of(item["entry"]) < turn
+                )
+            ]
+            inputs, inputs_truncated = truncate_inputs(inputs, args.max_candidate_inputs)
+            outputs, outputs_truncated = common.sample_evenly(
+                generated_by_turn[turn], args.max_output_images
+            )
+            records.append(
+                {
+                    "judge_schema_version": common.JUDGE_SCHEMA_VERSION,
+                    "sample_id": sample_id,
+                    "task_id": task_id,
+                    "run_model": args.model,
+                    "protocol": "code",
+                    "metric": "correctness",
+                    "turn_num": turn,
+                    "round_index": round_index,
+                    "total_rounds": len(turns),
+                    "category": category,
+                    "prompt_text": build_prompt(
+                        question=question,
+                        gold_answer=gold_answer,
+                        turn=turn,
+                        turn_code=turn_code,
+                        operation_histogram=operation_histograms.get(turn, {}),
+                        inputs=inputs,
+                        inputs_truncated=inputs_truncated,
+                        outputs=outputs,
+                        outputs_truncated=outputs_truncated,
+                        total_outputs=len(generated_by_turn[turn]),
+                        round_index=round_index,
+                        total_rounds=len(turns),
+                        template=template,
+                    ),
+                    "images": [item["path"] for item in inputs + outputs],
+                }
+            )
+            expected["requested"] = True
+
+    return records, expected_turns, task_inventory
+
+
+def summarize(
+    verdicts_path: Path,
+    records: list[dict[str, Any]],
+    expected_turns: list[dict[str, Any]],
+    task_inventory: list[dict[str, Any]],
+    out_summary: Path,
+) -> dict[str, Any]:
+    outputs = common.index_judge_outputs(verdicts_path)
+    requested = {record["sample_id"] for record in records}
+    per_task: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    correct_sum = 0
+    responded = 0
+    parsed = 0
+
+    for expected in expected_turns:
+        output = outputs.get(expected["sample_id"])
+        output_schema_valid = bool(
+            output
+            and common.output_record(output).get("judge_schema_version") == common.JUDGE_SCHEMA_VERSION
+        )
+        response_text = str(output.get("response_text") or "") if output_schema_valid else ""
+        score, reason = parse_score(response_text) if output_schema_valid else (None, "")
+        responded += int(output_schema_valid)
+        if score is not None:
+            parsed += 1
+            correct_sum += score
+        per_task[expected["task_id"]].append(
+            {
+                "turn_num": expected["turn_num"],
+                "round_index": expected["round_index"],
+                "requested": expected["sample_id"] in requested,
+                "responded": output_schema_valid,
+                "parsed": score is not None,
+                "unrequested_reason": expected["unrequested_reason"],
+                "score": score,
+                "reason": reason,
+            }
+        )
+
+    task_details: list[dict[str, Any]] = []
+    inventory_by_id = {item["task_id"]: item for item in task_inventory}
+    for task_id in sorted(inventory_by_id):
+        turns = sorted(per_task.get(task_id, []), key=lambda item: item["round_index"])
+        parsed_turns = [turn for turn in turns if turn["score"] is not None]
+        task_correct = sum(int(turn["score"]) for turn in parsed_turns)
+        expected_count = int(inventory_by_id[task_id]["expected_turns"])
+        task_details.append(
+            {
+                **inventory_by_id[task_id],
+                "requested_turns": sum(int(turn["requested"]) for turn in turns),
+                "responded_turns": sum(int(turn["responded"]) for turn in turns),
+                "parsed_turns": len(parsed_turns),
+                "correct_turns": task_correct,
+                "correctness_parsed_only": common.safe_ratio(task_correct, len(parsed_turns)),
+                "correctness_all_denominator": common.safe_ratio(task_correct, expected_count),
+                "turns": turns,
+            }
+        )
+
+    expected_count = len(expected_turns)
+    parsed_accuracy = common.safe_ratio(correct_sum, parsed)
+    all_accuracy = common.safe_ratio(correct_sum, expected_count)
     summary = {
-        "total_tasks": len(tasks),
-        "total_turns": total_turns,
-        "correct_turns": correct_turns,
-        "overall_turn_correctness": overall_acc,
+        "metric": "turn_correctness",
+        "score_range": [0, 1],
+        "coverage": {
+            "expected_tasks": len(task_inventory),
+            "tasks_with_expected_turns": sum(item["expected_turns"] > 0 for item in task_inventory),
+            "expected_turns": expected_count,
+            "requested_turns": len(requested),
+            "responded_turns": responded,
+            "parsed_turns": parsed,
+            "missing_or_unparsed_turns": expected_count - parsed,
+        },
+        "parsed_only": {
+            "denominator": parsed,
+            "correct_turns": correct_sum,
+            "turn_correctness": parsed_accuracy,
+        },
+        "all_denominator": {
+            "denominator": expected_count,
+            "correct_turns": correct_sum,
+            "missing_or_parse_failure_score": 0,
+            "turn_correctness": all_accuracy,
+        },
         "verdicts_path": str(verdicts_path),
     }
-    
-    detail_path = verdicts_path.with_name("correctness_verdicts_detail.jsonl")
-    with detail_path.open("w", encoding="utf-8") as f:
-        for stat in task_stats:
-            f.write(json.dumps(stat, ensure_ascii=False) + "\n")
-    
-    write_json(out_summary, summary)
-    print(f"[summary] turn_correctness={overall_acc:.4f} correct={correct_turns}/{total_turns}")
+    common.write_jsonl(verdicts_path.with_name("correctness_verdicts_detail.jsonl"), task_details)
+    common.write_json(out_summary, summary)
+    print(
+        "[summary] "
+        f"parsed_only={common.metric_text(parsed_accuracy)} "
+        f"all={common.metric_text(all_accuracy)} parsed={parsed}/{expected_count}"
+    )
     return summary
 
 
-def write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model", required=True)
+    parser.add_argument("--protocol", default="code", choices=["code"])
+    parser.add_argument("--predictions-dir", type=Path, required=True)
+    parser.add_argument("--predict", help="Explicit predictions filename")
+    parser.add_argument("--judge-model", required=True)
+    parser.add_argument("--judge-api", required=True, choices=common.JUDGE_APIS)
+    parser.add_argument("--base-url", default="", help="Optional transport base URL")
+    parser.add_argument("--judge-ak-file", type=Path, required=True)
+    parser.add_argument("--python-bin", default=os.environ.get("PYTHON_BIN", sys.executable))
+    parser.add_argument("--tool", type=Path, default=SCRIPT_DIR.parent / "tools" / "request_llm_tool.py")
+    parser.add_argument("--max-tokens", type=int, default=4096)
+    parser.add_argument("--concurrency", type=int, default=5)
+    parser.add_argument("--max-candidate-inputs", type=int, default=10)
+    parser.add_argument("--max-output-images", type=int, default=10)
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--task-id")
+    return parser.parse_args()
 
 
-def main():
-    ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--model", required=True)
-    ap.add_argument("--protocol", default="code", choices=["code"])
-    ap.add_argument("--predictions-dir", type=Path, required=True)
-    ap.add_argument("--predict", type=str, help="Prediction filename pattern")
-    ap.add_argument("--reference-trace", type=Path, required=True)
-    ap.add_argument("--judge-model", required=True)
-    ap.add_argument("--judge-api", required=True, choices=["openai-chat", "anthropic-messages"])
-    ap.add_argument("--base-url", default="", help="Judge base URL")
-    ap.add_argument("--judge-ak-file", type=Path, required=True)
-    ap.add_argument("--python-bin", default=os.environ.get("PYTHON_BIN", "python"))
-    ap.add_argument("--tool", type=Path, default=SCRIPT_DIR.parent / "tools" / "request_llm_tool.py")
-    ap.add_argument("--max-tokens", type=int, default=4096)
-    ap.add_argument("--concurrency", type=int, default=5)
-    args = ap.parse_args()
-    
-    pred_name = args.predict or f"{args.model}_{args.protocol}_predictions.jsonl"
-    pred_path = args.predictions_dir / pred_name
-    
+def main() -> None:
+    args = parse_args()
+    pred_path = common.prediction_path(args.predictions_dir, args.model, args.protocol, args.predict)
     if not pred_path.is_file():
         raise SystemExit(f"Predictions not found: {pred_path}")
-    
-    ref_traces = read_jsonl(args.reference_trace)
-    
-    predictions = read_jsonl(pred_path)
-    all_judge_inputs = []
-    
-    for pred in predictions:
-        ref = next((r for r in ref_traces if r.get("task_id") == pred.get("task_id")), {})
-        judge_inputs = build_judge_inputs(pred, ref)
-        all_judge_inputs.extend(judge_inputs)
-    
-    judge_label = f"{args.judge_model}".replace("/", "_")
-    out_base = SCRIPT_DIR.parent / "eval_results" / "judge_reference" / args.protocol / args.model / "correctness"
-    out_base.mkdir(parents=True, exist_ok=True)
-    
-    judge_input = out_base / "judge_input.jsonl"
-    with judge_input.open("w", encoding="utf-8") as f:
-        for rec in all_judge_inputs:
-            f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-    
-    judge_output = out_base / "judge_raw.jsonl"
-    run_judge(judge_input, judge_output, args)
-    
-    out_summary = out_base / "summary.json"
-    summarize(judge_output, out_summary)
+    predictions = common.select_predictions(
+        common.read_jsonl(pred_path), task_id=args.task_id, limit=args.limit
+    )
+    records, expected_turns, task_inventory = assemble_records(predictions, args)
+
+    out_dir = EVAL_RESULTS_DIR / "judge_reference" / "code" / args.model / "correctness"
+    input_path = out_dir / "judge_input_v1.jsonl"
+    output_path = out_dir / "judge_raw_v1.jsonl"
+    common.write_jsonl(input_path, records)
+    if records:
+        common.run_judge(
+            input_path=input_path,
+            output_path=output_path,
+            python_bin=args.python_bin,
+            tool=args.tool,
+            judge_api=args.judge_api,
+            judge_model=args.judge_model,
+            judge_ak_file=args.judge_ak_file,
+            base_url=args.base_url,
+            max_tokens=args.max_tokens,
+            concurrency=args.concurrency,
+            image_detail="high",
+        )
+    summarize(output_path, records, expected_turns, task_inventory, out_dir / "summary.json")
 
 
 if __name__ == "__main__":

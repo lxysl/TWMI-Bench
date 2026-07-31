@@ -134,7 +134,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--model_path",
         type=str,
-        default=str(Path(__file__).resolve().parents[2] / "download-shell/DeepEyesV2_7B_1031"),
+        default=str(Path(__file__).resolve().parents[1] / "models" / "DeepEyesV2-7B"),
     )
     parser.add_argument("--device", type=str, default="cuda")
     return parser.parse_args()

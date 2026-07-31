@@ -9,12 +9,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Tuple
 
-AGENTIC_DIR: Path = Path(__file__).resolve().parents[1]
-ROOT: Path = AGENTIC_DIR.parent
+REPO_ROOT: Path = Path(__file__).resolve().parents[1]
 
 
 DEFAULT_OPENAI_BASE_URL = "https://api.openai.com/v1"
-DEFAULT_ANTHROPIC_BASE_URL = "https://api.anthropic.com"
 DEFAULT_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com"
 
 
@@ -23,9 +21,9 @@ class ModelSpec:
     """One row in MODEL_REGISTRY.
 
     `alias` is the canonical name used for slugging output dirs.
-    `kind` is "api" (OpenAI-compatible), "anthropic" (Claude-native),
-    "gemini" (Gemini-native), or "local". `real_id` is the value passed to
-    the runner (`--model` for api/anthropic/gemini; identifies thyme/deepeyes
+    `kind` is "api" (OpenAI-compatible), "gemini" (Gemini-native), or
+    "local". `real_id` is the value passed to the runner (`--model` for
+    api/gemini; identifies thyme/deepeyes
     for local). `base_url` specifies the API endpoint per-model if needed.
     `ak_file` is a path to an API key file for remote models; local models
     require `model_path`.
@@ -59,27 +57,17 @@ class ProtocolSpec:
     default_max_tool_calls: int
     default_task_delay_api: float
     default_task_delay_local: float
-    # "" = this protocol has no Claude-native runner.
-    runner_anthropic: str = ""
     # "" = this protocol has no Gemini-native runner.
     runner_gemini: str = ""
     use_rounds: bool = True
 
 
 MODEL_REGISTRY: Dict[str, ModelSpec] = {
-    "gpt-5.6-luna-high": ModelSpec(
-        alias="gpt-5.6-luna-high",
-        kind="api",
-        real_id="gpt-5.6-luna",
-        base_url="https://api.cheapcodex.ccwu.cc/v1",
-        extra_aliases=("gpt-5.6-luna",),
-        default_reasoning_effort="high",
-    ),
     "gpt-5.4-thinking": ModelSpec(
         alias="gpt-5.4-thinking",
         kind="api",
         real_id="gpt-5.4",
-        extra_aliases=("gpt", "openai"),
+        extra_aliases=("gpt-thinking",),
         base_url=DEFAULT_OPENAI_BASE_URL,
         default_reasoning_effort="high",
     ),
@@ -129,27 +117,20 @@ MODEL_REGISTRY: Dict[str, ModelSpec] = {
         kind="api",
         real_id="kimi-k2.5",
         extra_aliases=("kimi",),
-        base_url="",
+        base_url="https://api.moonshot.cn/v1",
         default_temperature=1.0,
-    ),
-    "claude-opus-4-6": ModelSpec(
-        alias="claude-opus-4-6",
-        kind="anthropic",
-        real_id="claude-opus-4-6",
-        extra_aliases=("claude", "opus", "claude-opus"),
-        base_url=DEFAULT_ANTHROPIC_BASE_URL,
     ),
     "thyme": ModelSpec(
         alias="thyme",
         kind="local",
         real_id="thyme",
-        model_path=str(ROOT / "models" / "Thyme-RL"),
+        model_path=str(REPO_ROOT / "models" / "Thyme-RL"),
     ),
     "deepeyes": ModelSpec(
         alias="deepeyes",
         kind="local",
         real_id="deepeyes",
-        model_path=str(ROOT / "models" / "DeepEyesV2-7B"),
+        model_path=str(REPO_ROOT / "models" / "DeepEyesV2-7B"),
     ),
 }
 
@@ -159,12 +140,11 @@ PROTOCOL_REGISTRY: Dict[str, ProtocolSpec] = {
         name="tool",
         out_subdir="tool",
         suffix="_tool_run",
-        runner_api="tool/run_atomic_tools_openai.py",
-        runner_api_responses="tool/run_atomic_tools_openai_responses.py",
-        runner_thyme="tool/run_atomic_tools_thyme.py",
-        runner_deepeyes="tool/run_atomic_tools_deepeyes.py",
-        runner_anthropic="",
-        runner_gemini="tool/run_atomic_tools_gemini.py",
+        runner_api="tool/run_tool_openai.py",
+        runner_api_responses="tool/run_tool_openai_responses.py",
+        runner_thyme="tool/run_tool_thyme.py",
+        runner_deepeyes="tool/run_tool_deepeyes.py",
+        runner_gemini="tool/run_tool_gemini.py",
         default_max_rounds=15,
         default_max_tool_calls=15,
         default_task_delay_api=0.0,
@@ -178,7 +158,6 @@ PROTOCOL_REGISTRY: Dict[str, ProtocolSpec] = {
         runner_api_responses="code/run_general_script_openai_responses.py",
         runner_thyme="code/run_general_script_thyme.py",
         runner_deepeyes="code/run_general_script_deepeyes.py",
-        runner_anthropic="",
         runner_gemini="code/run_general_script_gemini.py",
         default_max_rounds=15,
         default_max_tool_calls=15,
@@ -189,12 +168,11 @@ PROTOCOL_REGISTRY: Dict[str, ProtocolSpec] = {
         name="tool-search",
         out_subdir="tool_search",
         suffix="_tool_search_run",
-        runner_api="tool-search/run_atomic_tools_openai.py",
-        runner_api_responses="tool-search/run_atomic_tools_openai_responses.py",
-        runner_thyme="tool-search/run_atomic_tools_thyme.py",
-        runner_deepeyes="tool-search/run_atomic_tools_deepeyes.py",
-        runner_anthropic="",
-        runner_gemini="tool-search/run_atomic_tools_gemini.py",
+        runner_api="tool-search/run_tool_search_openai.py",
+        runner_api_responses="tool-search/run_tool_search_openai_responses.py",
+        runner_thyme="tool-search/run_tool_search_thyme.py",
+        runner_deepeyes="tool-search/run_tool_search_deepeyes.py",
+        runner_gemini="tool-search/run_tool_search_gemini.py",
         default_max_rounds=30,
         default_max_tool_calls=30,
         default_task_delay_api=2.0,
@@ -208,7 +186,6 @@ PROTOCOL_REGISTRY: Dict[str, ProtocolSpec] = {
         runner_api_responses="direct/run_direct_openai_responses.py",
         runner_thyme="direct/run_direct_thyme.py",
         runner_deepeyes="direct/run_direct_deepeyes.py",
-        runner_anthropic="",
         runner_gemini="direct/run_direct_gemini.py",
         default_max_rounds=0,
         default_max_tool_calls=0,
@@ -226,19 +203,34 @@ def safe_slug(s: str) -> str:
     return "".join(out)
 
 
+def _build_alias_map() -> Dict[str, str]:
+    aliases: Dict[str, str] = {canonical: canonical for canonical in MODEL_REGISTRY}
+    for canonical, spec in MODEL_REGISTRY.items():
+        for alias in (spec.alias, *spec.extra_aliases):
+            previous = aliases.get(alias)
+            if previous is not None and previous != canonical:
+                raise RuntimeError(
+                    f"Duplicate model alias {alias!r}: {previous!r} and {canonical!r}"
+                )
+            aliases[alias] = canonical
+    return aliases
+
+
+MODEL_ALIASES = _build_alias_map()
+
+
 def resolve_model(name: str) -> ModelSpec:
     if name in MODEL_REGISTRY:
         return MODEL_REGISTRY[name]
-    for spec in MODEL_REGISTRY.values():
-        if name in spec.extra_aliases:
-            return spec
-    # Unregistered passthrough: native-only ids must not fall through to the
-    # OpenAI-compatible runner.
+    canonical = MODEL_ALIASES.get(name)
+    if canonical is not None:
+        return MODEL_REGISTRY[canonical]
+    # Unregistered Gemini ids must not fall through to the OpenAI-compatible runner.
     name_l = name.lower()
-    if name_l.startswith("claude"):
-        return ModelSpec(alias=name, kind="anthropic", real_id=name, base_url=DEFAULT_ANTHROPIC_BASE_URL)
     if name_l.startswith("gemini"):
         return ModelSpec(alias=name, kind="gemini", real_id=name, base_url=DEFAULT_GEMINI_BASE_URL)
+    if name_l.startswith(("gpt-", "o1", "o3", "o4")):
+        return ModelSpec(alias=name, kind="api", real_id=name, base_url=DEFAULT_OPENAI_BASE_URL)
     return ModelSpec(alias=name, kind="api", real_id=name)
 
 
@@ -252,7 +244,7 @@ def resolve_protocol(name: str) -> ProtocolSpec:
 
 
 def default_eval_root(protocol: ProtocolSpec) -> Path:
-    return AGENTIC_DIR / "eval_results" / protocol.out_subdir
+    return REPO_ROOT / "eval_results" / protocol.out_subdir
 
 
 def default_run_dir(protocol: ProtocolSpec, model: ModelSpec) -> Path:
@@ -278,6 +270,5 @@ def list_supported() -> str:
     for name in sorted(PROTOCOL_REGISTRY):
         lines.append(f"  {name}")
     lines.append("")
-    lines.append("Note: unregistered model ids starting with 'claude' or 'gemini' are routed")
-    lines.append("to their native endpoints, not the OpenAI-compatible one.")
+    lines.append("Note: unregistered Gemini model ids are routed to the native endpoint.")
     return "\n".join(lines)

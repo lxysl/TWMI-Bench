@@ -48,10 +48,8 @@ from common_utils import ensure_dir, image_to_data_url, read_json, safe_name, ut
 from dataset_utils import resolve_dataset_root, resolve_image_path
 from ast_ops import infer_ops_and_saves, infer_tool_events
 
-# Import code-only parsing and utility functions from the same folder.
-# Support both `python -m general.run_general_script_thyme` and direct script
-# execution (`python general/run_general_script_thyme.py`), matching the atomic
-# runners' invocation style.
+# Import code-only parsing and utility functions from the same folder for both
+# package-style imports and the direct script execution used by the CLI.
 try:
     from .code_only_utils import (
         parse_model_output,
@@ -379,32 +377,18 @@ def _clean_thyme_code(
     3. FileNotFoundError by hijacking Open/Save at runtime.
     """
     
-    # -------------------------------------------------------------------------
-    # 1. 静态文本清洗 (Global String Sanitization)
-    # -------------------------------------------------------------------------
-    # 移除常见的幻觉路径前缀，变成相对路径或空字符串，防止 os.path 报错
-    bad_prefixes = [
-        "/mnt/data/temp_processed_images/",
-        "/mnt/data/", 
-        "/d/data/temp_processed_images/",
-        "/d/data/",
-        "/tmp/"
-    ]
-    for bad in bad_prefixes:
-        code = code.replace(bad, "")
-
-    # 2. 基础格式清理
+    # 基础格式清理
     code = re.sub(r'^```python\s*\n', '', code, flags=re.MULTILINE)
     code = re.sub(r'\n```\s*$', '', code, flags=re.MULTILINE)
     code = re.sub(r'^```\s*\n', '', code, flags=re.MULTILINE)
 
-    # 3. JSON 防呆 (注释掉非代码行)
+    # 注释掉不可执行的 JSON 样式行。
     if 'tool_name' in code:
         lines = code.split('\n')
         code = '\n'.join([f"# {l}" if ('tool_name' in l or l.strip().startswith('[{')) else l for l in lines])
 
     # -------------------------------------------------------------------------
-    # [核心逻辑] 运行时劫持注入 (The Nuclear Fix)
+    # 注入运行时图像 I/O 包装。
     # -------------------------------------------------------------------------
     target_filename = f"transformed_image_{next_image_index}.png"
     
@@ -564,7 +548,7 @@ except Exception as e:
 
 
 # ============================================================================
-# Main Rollout Function (IDENTICAL logic to OpenAI version)
+# Main rollout
 # ============================================================================
 
 def run_one_rollout(
@@ -615,7 +599,7 @@ def run_one_rollout(
 
     prompt = (task_cfg.get("input") or {}).get("prompt", "")
 
-    # Runtime env map - SAME as OpenAI
+    # Runtime environment map
     import os as _os
     base_env = dict(_os.environ)
     base_env["PROCESSED_IMAGE_SAVE_PATH"] = str(tool_images_dir.resolve())
@@ -625,7 +609,7 @@ def run_one_rollout(
 
     current_img_path = orig_copy.resolve()
     
-    # Image index tracking - SAME as OpenAI
+    # Image index tracking
     image_list: List[Dict[str, Any]] = []
     for i, oc in enumerate(orig_copies):
         if len(orig_copies) == 1:
@@ -636,7 +620,7 @@ def run_one_rollout(
     # Use Thyme-specific system prompt with local run constraints.
     system_prompt = _build_thyme_system_prompt(len(orig_copies))
 
-    # Build initial user message - SAME as OpenAI
+    # Build initial user message
     user_content: List[Dict[str, Any]] = []
     for i, oc in enumerate(orig_copies):
         user_content.append({"type": "image_url", "image_url": {"url": image_to_data_url(oc, max_image_pixels, image_quality, max_size_mb=image_max_size_mb)}})
@@ -654,7 +638,7 @@ def run_one_rollout(
         {"role": "user", "content": user_content},
     ]
     
-    # Track conversation history - SAME as OpenAI
+    # Track conversation history
     conversation_history: List[Dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": history_text},
@@ -703,10 +687,10 @@ def run_one_rollout(
         if normalize_flags.get("had_unclosed_think"):
             behavior_flags["had_unclosed_think"] = True
         
-        # Save raw model output - SAME as OpenAI
+        # Save raw model output
         (run_dir / f"raw_model_output_turn_{turn}.txt").write_text(raw, encoding="utf-8")
         
-        # Parse model output - SAME as OpenAI
+        # Parse model output
         thinking, code, ans, tool_log, parse_warnings = parse_model_output(raw)
         all_warnings.extend([f"[turn {turn}] {w}" for w in parse_warnings])
 
@@ -819,13 +803,13 @@ def run_one_rollout(
                 }
             )
 
-            # Find newly generated images - SAME as OpenAI
+            # Find newly generated images
             imgs_after = set(p.name for p in list_all_output_images(tool_images_dir)) if tool_images_dir.exists() else set()
             new_img_names = imgs_after - imgs_before
             new_imgs = [p for p in list_all_output_images(tool_images_dir) if p.name in new_img_names]
             new_imgs.sort(key=lambda p: p.stat().st_mtime)
             
-            # Add new images to image_list - SAME as OpenAI
+            # Add new images to image_list
             new_img_indices = []
             for img_p in new_imgs:
                 match = re.match(r"transformed_image_(\d+)\.png", img_p.name, re.I)
@@ -836,14 +820,14 @@ def run_one_rollout(
                 image_list.append({"index": new_idx, "path": str(img_p), "label": f"generated in turn {turn}"})
                 new_img_indices.append((new_idx, img_p))
             
-            # Update current image - SAME as OpenAI
+            # Update current image
             imgs = list_transformed_images(tool_images_dir)
             if not imgs:
                 imgs = list_all_output_images(tool_images_dir)
             if imgs:
                 current_img_path = imgs[-1].resolve()
             
-            # Build code execution result message - SAME as OpenAI
+            # Build code execution result message
             code_result_parts = []
             if exec_out.get("ok") == "true":
                 stdout_content = (run_dir / f"exec_stdout_turn_{turn}.txt").read_text(encoding="utf-8", errors="replace")[:2000]
@@ -855,7 +839,7 @@ def run_one_rollout(
                 stderr_content = (run_dir / f"exec_stderr_turn_{turn}.txt").read_text(encoding="utf-8", errors="replace")[:2000]
                 code_result_parts.append(f"[Code error]\n{stderr_content}")
             
-            # List new images - SAME as OpenAI
+            # List new images
             if new_img_indices:
                 img_info_list = [f"Image {idx}: {p.name}" for idx, p in new_img_indices]
                 code_result_parts.append(f"[New images: {', '.join(img_info_list)}]")
@@ -868,11 +852,11 @@ def run_one_rollout(
                 final_answer = _clean_final_answer(ans)
                 break
             
-            # Feed code execution result back to model - SAME as OpenAI
+            # Feed code execution result back to model
             messages.append({"role": "assistant", "content": raw})
             
             user_content = []
-            # Use adaptive compression - SAME as OpenAI
+            # Use adaptive compression
             img_count = sum(1 for m in messages if isinstance(m.get("content"), list) 
                            and any(c.get("type") == "image_url" for c in m["content"] if isinstance(c, dict)))
             adaptive_params = get_native_image_params(img_count)
@@ -896,7 +880,7 @@ def run_one_rollout(
             
             messages.append({"role": "user", "content": user_content})
             
-            # Track in conversation history - SAME as OpenAI
+            # Track in conversation history
             conversation_history.append({"role": "assistant", "content": raw})
             history_parts = [code_result_msg]
             for idx, img_p in new_img_indices:
@@ -910,7 +894,7 @@ def run_one_rollout(
         final_answer = _clean_final_answer(ans or raw)
         break
 
-    # If we exhausted all rounds, request final answer - SAME as OpenAI
+    # If all rounds are exhausted, request the final answer.
     if not final_answer and turn == max_rounds - 1:
         final_prompt = "Please provide your final answer now based on all the information gathered. Use <answer>your answer</answer> format."
         messages.append({
@@ -940,10 +924,10 @@ def run_one_rollout(
         except Exception as e:
             all_warnings.append(f"[runtime] Failed to get final answer: {e}")
 
-    # Save final answer - SAME as OpenAI
+    # Save final answer
     (run_dir / "model_answer.txt").write_text(final_answer, encoding="utf-8")
     
-    # Save image index - SAME as OpenAI
+    # Save image index
     write_json(run_dir / "image_index.json", image_list)
     
     # Save conversation history - SAME format as OpenAI
@@ -957,7 +941,7 @@ def run_one_rollout(
     with open(run_dir / "conversation.json", "w", encoding="utf-8") as f:
         json.dump(conversation_record, f, ensure_ascii=False, indent=2)
 
-    # Build tool_use_list - SAME as OpenAI
+    # Build tool_use_list
     tool_use_list: List[Dict[str, Any]] = []
     
     # Collect analysis across all code turns
@@ -985,7 +969,7 @@ def run_one_rollout(
             prim = ev.get("tool_name", "unknown")
             total_prim_hist[prim] = total_prim_hist.get(prim, 0) + 1
     
-    # Get all images - SAME as OpenAI
+    # Get all images
     all_images: Dict[str, Path] = {}
     if tool_images_dir.exists():
         for p in tool_images_dir.iterdir():
@@ -1035,7 +1019,7 @@ def run_one_rollout(
         "num_images_found": len(all_images),
     }
 
-    # Combine all events - SAME as OpenAI
+    # Combine all events
     combined_entries: List[Dict[str, Any]] = []
     combined_entries.extend(tool_entries)
     combined_entries.extend(exec_events)
@@ -1047,7 +1031,7 @@ def run_one_rollout(
 
     write_json(run_dir / "tool_use_list.json", tool_use_list)
 
-    # Create replay script - SAME as OpenAI
+    # Create replay script
     if code_turn_paths:
         original_image_paths_repr = repr([f"image_{i+1}.png" for i in range(len(orig_copies))])
         replay_lines = [
@@ -1117,7 +1101,7 @@ def run_one_rollout(
 
 
 # ============================================================================
-# Main Function (IDENTICAL to OpenAI version, except for client creation)
+# CLI entry point
 # ============================================================================
 
 def main():
@@ -1129,29 +1113,29 @@ def main():
     ap.add_argument("--out_dir", type=str, default="", help="Output directory. Default: runs/general/thyme-rl")
     
     # Model configuration (Thyme-specific)
-    ap.add_argument("--model_path", type=str, default="/data6/qianshanwei/model_cache/THYME", 
+    ap.add_argument("--model_path", type=str, default=str(Path(__file__).resolve().parents[1] / "models" / "Thyme-RL"),
                     help="Path to Thyme model (local path or HuggingFace model ID)")
     ap.add_argument("--device", type=str, default="cuda", help="Device to load model on (cuda/cpu)")
     ap.add_argument("--temperature", type=float, default=0.0)
 
-    # Multi-turn tool execution - SAME as OpenAI
+    # Multi-turn code execution
     ap.add_argument("--max_rounds", type=int, default=15, help="Max model turns")
     ap.add_argument("--max_tool_calls", type=int, default=15, help="Max total tool calls across turns")
     
-    # Rate limiting - SAME as OpenAI
+    # Rate limiting
     ap.add_argument("--task_delay", type=float, default=0.5, help="Delay in seconds between tasks")
 
-    # Image size control - SAME as OpenAI
+    # Image size control
     ap.add_argument("--max_image_pixels", type=int, default=8192*8192, 
                     help="Maximum image pixels (width*height). Default: 67,108,864 (8192*8192)")
     ap.add_argument("--image_quality", type=int, default=95,
                     help="JPEG quality for resized images (1-100). Default: 95")
     ap.add_argument("--image_max_size_mb", type=float, default=3.5,
-                    help="Per-image size cap in MB before JPEG compression kicks in. Default: 4.5")
+                    help="Per-image size cap in MB before JPEG compression kicks in. Default: 3.5")
 
     ap.add_argument("--python", type=str, default=sys.executable, help="Python executable for code execution")
     
-    # Skip and shard options - SAME as OpenAI
+    # Skip and shard options
     ap.add_argument("--skip_existing", action="store_true", help="Skip tasks with existing run_meta.json")
     ap.add_argument("--shard", type=int, default=0, help="Shard index (0-based) for parallel runs")
     ap.add_argument("--num_shards", type=int, default=1, help="Total number of shards for parallel runs")
@@ -1186,7 +1170,7 @@ def main():
     client = make_thyme_client(args.model_path, args.device)
     print("Model ready!\n")
     
-    # Apply sharding - SAME as OpenAI
+    # Apply sharding
     if args.num_shards > 1:
         total = len(tasks)
         shard_size = (total + args.num_shards - 1) // args.num_shards
@@ -1199,12 +1183,12 @@ def main():
     skipped = 0
     processed = 0
     for idx, t in enumerate(tasks):
-        # Check max_tasks limit - SAME as OpenAI
+        # Check max_tasks limit
         if args.max_tasks > 0 and processed >= args.max_tasks:
             print(f"[LIMIT] Reached max_tasks={args.max_tasks}, stopping")
             break
         
-        # Skip if already completed - SAME as OpenAI
+        # Skip if already completed
         if args.skip_existing:
             run_dir = out_dir / t.stem
             has_meta = (run_dir / "run_meta.json").exists()
@@ -1240,7 +1224,7 @@ def main():
             processed += 1
             print(f"[OK] {t.name} -> {Path(res['paths']['run_dir']).name} answer={Path(res['paths']['run_dir'])/'model_answer.txt'}")
             
-            # Add delay between tasks - SAME as OpenAI
+            # Add delay between tasks
             if idx < len(tasks) - 1 and args.task_delay > 0:
                 time.sleep(args.task_delay)
                 
@@ -1250,7 +1234,7 @@ def main():
 
     ensure_dir(out_dir)
     
-    # Print summary - SAME as OpenAI
+    # Print summary
     print(f"\n=== Summary ===")
     print(f"Completed: {len(results)}")
     print(f"Skipped: {skipped}")

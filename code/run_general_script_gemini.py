@@ -19,7 +19,6 @@ from common_utils import (
     ensure_dir,
     get_native_image_params,
     image_to_data_url,
-    make_openai_client,
     read_json,
     safe_name,
     utc_ts,
@@ -28,12 +27,7 @@ from common_utils import (
 from dataset_utils import resolve_dataset_root, resolve_image_path
 from gemini_native_compat import DEFAULT_GEMINI_AK_FILE, DEFAULT_GEMINI_BASE_URL, make_gemini_client
 from ast_ops import infer_ops_and_saves, infer_tool_events
-from openai_cost_utils import (
-    NewAPICostTracker,
-    add_usage,
-    build_chat_completion_kwargs,
-    summarize_cost,
-)
+from openai_utils import add_usage, build_chat_completion_kwargs
 
 try:
     from .code_only_utils import (
@@ -231,16 +225,6 @@ def _clean_openai_code(
     original_image_count: int = 1,
     next_image_index: int = 1,
 ) -> str:
-    bad_prefixes = [
-        "/mnt/data/temp_processed_images/",
-        "/mnt/data/",
-        "/d/data/temp_processed_images/",
-        "/d/data/",
-        "/tmp/",
-    ]
-    for bad in bad_prefixes:
-        code = code.replace(bad, "")
-
     code = re.sub(r"^```python\s*\n", "", code, flags=re.MULTILINE)
     code = re.sub(r"\n```\s*$", "", code, flags=re.MULTILINE)
     code = re.sub(r"^```\s*\n", "", code, flags=re.MULTILINE)
@@ -404,7 +388,6 @@ def run_one_rollout(
     max_image_pixels: int = 2048 * 2048,
     image_quality: int = 95,
     image_max_size_mb: float = 3.5,
-    api_format: str = "native",
 ) -> Dict[str, Any]:
     task_cfg = read_json(task_json)
     img_path_result = resolve_image_path(task_json, task_cfg, dataset_root, images_dir)
@@ -478,8 +461,6 @@ def run_one_rollout(
     ]
 
     usage = {"api_calls": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-    cost_tracker = NewAPICostTracker.from_env(model=model)
-    api_request_costs: List[Dict[str, Any]] = []
     all_warnings: List[str] = []
     exec_events: List[Dict[str, Any]] = []
     code_turn_paths: List[Path] = []
@@ -492,20 +473,10 @@ def run_one_rollout(
     tool_calls_total = 0
     requested_initial_code = False
 
-    def _chat_completion(label: str, **api_kwargs: Any) -> Any:
-        started_at = time.time()
+    def _chat_completion(_label: str, **api_kwargs: Any) -> Any:
         resp = client.chat.completions.create(**api_kwargs)
-        ended_at = time.time()
         usage["api_calls"] += 1
         add_usage(usage, resp)
-        api_request_costs.append(
-            cost_tracker.record_chat_completion(
-                resp=resp,
-                started_at=started_at,
-                ended_at=ended_at,
-                label=label,
-            )
-        )
         return resp
 
     def _chat_with_empty_retry(
@@ -627,7 +598,7 @@ def run_one_rollout(
             turn=turn,
             all_warnings=all_warnings,
             behavior_flags=behavior_flags,
-            use_native_thinking=(api_format != "openai"),
+            use_native_thinking=True,
         )
         empty_retry_exhausted = not raw.strip()
 
@@ -848,7 +819,7 @@ def run_one_rollout(
             turn=turn + 1,
             all_warnings=all_warnings,
             behavior_flags=behavior_flags,
-            use_native_thinking=(api_format != "openai"),
+            use_native_thinking=True,
         )
 
         conversation_history.append({"role": "assistant", "content": fallback_raw})
@@ -995,8 +966,6 @@ def run_one_rollout(
             "processed_dir": str(tool_images_dir),
         },
         "usage": usage,
-        "api_request_costs": api_request_costs,
-        "cost_summary": summarize_cost(api_request_costs),
         "effective_tool_calls": len(exec_events),
         "total_images": len(image_list),
         "stats": {
@@ -1026,15 +995,9 @@ def main():
     ap.add_argument("--task_delay", type=float, default=2.0, help="Delay in seconds between tasks")
     ap.add_argument("--max_retries", type=int, default=3, help="Max retries for rate limit errors")
     ap.add_argument("--api_key", type=str, default="", help="API key (optional). Prefer --ak_file or GEMINI_API_KEY")
-    ap.add_argument("--base_url", type=str, default="", help="Gemini base URL; default depends on --api_format")
+    ap.add_argument("--base_url", type=str, default=DEFAULT_GEMINI_BASE_URL, help="Gemini base URL")
     ap.add_argument("--api_config", type=str, default="", help="Path to a JSON file with {api_key, base_url}")
-    ap.add_argument("--ak_file", type=str, default="", help="Path to Gemini API key file; default depends on --api_format")
-    ap.add_argument(
-        "--api_format",
-        choices=("native", "openai"),
-        default="native",
-        help="Transport format for Gemini requests. 'native' uses generateContent; 'openai' uses an OpenAI-compatible proxy.",
-    )
+    ap.add_argument("--ak_file", type=str, default=DEFAULT_GEMINI_AK_FILE, help="Path to Gemini API key file")
     ap.add_argument(
         "--max_image_pixels",
         type=int,
@@ -1051,7 +1014,7 @@ def main():
         "--image_max_size_mb",
         type=float,
         default=3.5,
-        help="Per-image size cap in MB before JPEG compression kicks in. Default: 4.5",
+        help="Per-image size cap in MB before JPEG compression kicks in. Default: 3.5",
     )
     ap.add_argument("--python", type=str, default=sys.executable, help="Python executable used to run model code")
     ap.add_argument("--skip_existing", action="store_true", help="Skip tasks that already have complete outputs")
@@ -1078,28 +1041,12 @@ def main():
         out_dir = Path(f"runs/general/{model_name}")
 
     api_config_path = Path(args.api_config) if args.api_config else None
-    if args.api_format == "openai":
-        resolved_base_url = args.base_url
-        resolved_api_key = args.api_key or None
-        if not resolved_api_key:
-            if not args.ak_file:
-                raise SystemExit("api_format=openai requires --api_key or --ak_file")
-            ak_path = Path(args.ak_file)
-            if not ak_path.is_file():
-                raise FileNotFoundError(f"Gemini OpenAI-compatible AK file not found: {ak_path}")
-            resolved_api_key = ak_path.read_text(encoding="utf-8").strip()
-        client = make_openai_client(
-            api_key=resolved_api_key,
-            base_url=resolved_base_url,
-            api_config=api_config_path,
-        )
-    else:
-        client = make_gemini_client(
-            api_key=args.api_key or None,
-            base_url=args.base_url or DEFAULT_GEMINI_BASE_URL,
-            api_config=api_config_path,
-            ak_file=args.ak_file or DEFAULT_GEMINI_AK_FILE,
-        )
+    client = make_gemini_client(
+        api_key=args.api_key or None,
+        base_url=args.base_url or DEFAULT_GEMINI_BASE_URL,
+        api_config=api_config_path,
+        ak_file=args.ak_file or DEFAULT_GEMINI_AK_FILE,
+    )
 
     if args.num_shards > 1:
         total = len(tasks)
@@ -1150,7 +1097,6 @@ def main():
                         max_image_pixels=args.max_image_pixels,
                         image_quality=args.image_quality,
                         image_max_size_mb=args.image_max_size_mb,
-                        api_format=args.api_format,
                     )
                     results.append(res)
                     processed += 1

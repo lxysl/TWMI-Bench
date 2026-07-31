@@ -15,7 +15,7 @@ from typing import Any, Dict, Tuple
 
 import requests
 
-from openai_cost_utils import is_openai_reasoning_model, normalize_reasoning_effort
+from openai_utils import is_openai_reasoning_model, normalize_reasoning_effort
 from openai_responses_compat import responses_endpoint_from_base_url
 from direct_utils import (
     add_common_args,
