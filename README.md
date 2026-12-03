@@ -34,23 +34,39 @@ TWMI-Bench/
 └── utils/               # Shared runtime utilities
 ```
 
+## Data
+
+The benchmark is released on Hugging Face: <https://huggingface.co/datasets/lxysl/TWMI-Bench>.
+The release stores tasks and images in Parquet; its `export_dataset.py` restores a local
+`final.jsonl` plus the image files (requires `pyarrow` and `huggingface_hub`):
+
+```bash
+hf download lxysl/TWMI-Bench --repo-type dataset --local-dir TWMI-Bench-data
+python TWMI-Bench-data/export_dataset.py --parquet-dir TWMI-Bench-data --output /absolute/path/dataset
+```
+
+`final.jsonl` also contains each task's reference trajectory, so it can be passed as
+`--reference-trace` to the trajectory judges below.
+
 ## Prepare, run, and aggregate
 
-Prepare a flat task directory:
+Prepare a flat task directory from the exported dataset:
 
 ```bash
 python -m cli.prepare \
-  --source benchmarks/twmi_en_tasks \
+  --source /absolute/path/dataset/final.jsonl \
   --task-dir eval_results/twmi_tasks
 ```
 
-Run one model and protocol, then build its prediction JSONL:
+Run one model and protocol, then build its prediction JSONL. `--dataset-root` points to the
+export directory, against which the image paths in `final.jsonl` are resolved:
 
 ```bash
 python -m cli.run \
   --model gpt-5.4-thinking \
   --protocol tool \
-  --task-dir eval_results/twmi_tasks
+  --task-dir eval_results/twmi_tasks \
+  --dataset-root /absolute/path/dataset
 
 python -m cli.evaluate \
   --model gpt-5.4-thinking \
@@ -71,7 +87,7 @@ python -m evaluation.eval_final_answer_accuracy \
   --model gpt-5.4-thinking \
   --protocol tool \
   --predictions-dir eval_results/tool \
-  --judge-model gpt-5.4 \
+  --judge-model google/gemma-4-26B-A4B-it \
   --judge-api openai-chat \
   --judge-ak-file /path/to/openai_api_key.txt
 ```
@@ -84,7 +100,7 @@ python -m evaluation.eval_intent \
   --protocol tool \
   --predictions-dir eval_results/tool \
   --reference-trace /path/to/reference_trace.jsonl \
-  --judge-model gpt-5.4 \
+  --judge-model qwen3.5-397b-a17b \
   --judge-api openai-chat \
   --judge-ak-file /path/to/openai_api_key.txt
 
@@ -92,7 +108,7 @@ python -m evaluation.eval_correctness \
   --model gpt-5.4-thinking \
   --protocol tool \
   --predictions-dir eval_results/tool \
-  --judge-model gpt-5.4 \
+  --judge-model qwen3.5-397b-a17b \
   --judge-api openai-chat \
   --judge-ak-file /path/to/openai_api_key.txt
 ```
@@ -104,14 +120,14 @@ python -m evaluation.eval_intent_code \
   --model gpt-5.4-thinking \
   --predictions-dir eval_results/code \
   --reference-trace /path/to/reference_trace.jsonl \
-  --judge-model gpt-5.4 \
+  --judge-model qwen3.5-397b-a17b \
   --judge-api openai-chat \
   --judge-ak-file /path/to/openai_api_key.txt
 
 python -m evaluation.eval_correctness_code \
   --model gpt-5.4-thinking \
   --predictions-dir eval_results/code \
-  --judge-model gpt-5.4 \
+  --judge-model qwen3.5-397b-a17b \
   --judge-api openai-chat \
   --judge-ak-file /path/to/openai_api_key.txt
 ```
