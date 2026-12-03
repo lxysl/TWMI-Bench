@@ -1,5 +1,7 @@
 # TWMI-Bench: Think-with-Multiple-Images Benchmark
 
+[Project page](https://lxysl.github.io/TWMI-Bench/) · [Dataset](https://huggingface.co/datasets/lxysl/TWMI-Bench)
+
 TWMI-Bench evaluates multimodal models that actively process multiple input images before answering. It provides four inference protocols—`tool`, `tool-search`, `code`, and `direct`—plus final-answer, trajectory-intent, and step/turn-correctness judges.
 
 ## Installation
