@@ -1,0 +1,13 @@
+openai>=1.46.1
+pillow>=10.0.0
+numpy>=1.24.0,<2
+matplotlib>=3.8.0
+requests>=2.31.0
+
+# Local model inference (Thyme / DeepEyes)
+torch==2.8.0
+transformers==5.5.4
+qwen-vl-utils==0.0.14
+accelerate==1.13.0
+opencv-python-headless==4.13.0.92
+einops==0.8.2

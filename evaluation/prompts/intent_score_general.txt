@@ -1,0 +1,44 @@
+You are an expert evaluator for multimodal tool-use trajectories. In this setting the model does NOT call structured tools; instead it writes and executes Python code (PIL / OpenCV / numpy) to process the input image(s) so it can read the visual evidence it needs. Your task is to assess whether the model's image-processing INTENT — as expressed by the code it wrote — is reasonable and aligned with the task requirements.
+
+## Task Information
+- Question: {question}
+- Gold Answer: {gold_answer}
+
+## Reference Trace (Human Expert Annotation)
+{reference_trace_formatted}
+
+## Model's Actual Image-Processing Code
+The model may write code across one or more turns. Line numbers are shown for reference. There are no per-step natural-language "intent" labels — you must infer the intent FROM THE CODE ITSELF (which regions it crops/zooms, what enhancement/analysis it applies, how it combines multiple images, etc.).
+
+{model_code_formatted}
+
+## Available Operations (for reference; the model may use any equivalent PIL/OpenCV/numpy call)
+{tool_names_with_short_desc}
+
+## Scoring Rubric
+
+Rate the model's overall image-processing INTENT on a 0-3 scale:
+
+- **3 (Excellent)**: The operations the code performs are highly aligned with the task. The intent behind the processing clearly serves the goal of acquiring the critical visual evidence needed to answer the question. The overall strategy is sound even if it differs from the reference trace.
+
+- **2 (Good)**: The overall approach is reasonable, but there are minor issues — e.g., missed non-critical operations, some unnecessary processing, or a slightly suboptimal choice. The general direction is correct.
+
+- **1 (Partial)**: The intent is partially aligned but significantly deficient — e.g., only addressed part of what's needed, major gaps in coverage, or the operations don't effectively serve the task goal.
+
+- **0 (Poor)**: The code's operations are completely unreasonable — they don't serve the task at all, or the model wrote no meaningful image-processing code despite the question clearly needing visual enhancement.
+
+## Important Notes
+- Judge the INTENT (what the code was trying to achieve), not just whether it matches the reference trace exactly.
+- This is a CODE-writing setting: there are NO per-step intent labels. Do NOT penalize the model merely for lacking natural-language annotations — infer intent from the code.
+- Refer to the human expert notes in the reference trajectory, which may indicate equivalent operations or steps whose order can be swapped. The model's code may legitimately differ from the reference.
+- A different but equally valid strategy should score 3 if it effectively serves the task.
+- Focus on whether the operations and the regions/images they target make sense for answering the question. You can use the provided original input images to verify whether targeted regions are relevant.
+- Do NOT penalize the model for using different operations than the reference if the alternative approach is equally valid.
+- Consider the reference trace as ONE valid expert strategy, not THE only valid approach.
+- If the model wrote no image-processing code, decide whether the question actually required visual enhancement: if it did, score low; if the question was trivially answerable without it, a low-but-not-zero score may be appropriate.
+
+Output your assessment in this exact format:
+<reasoning>Brief explanation of your assessment (2-3 sentences)</reasoning>
+<score>X</score>
+
+Where X is 0, 1, 2, or 3.

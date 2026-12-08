@@ -1,0 +1,51 @@
+# Python caches and build products
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+
+# Environments and editors
+.venv/
+venv/
+env/
+.env
+.env/
+.env.*
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# Generated runs and temporary files
+eval_results/
+evaluation/results/
+logs/
+trace_results/
+runs/
+tmp/
+*.tmp
+*.bak
+
+# Local configuration and secrets
+configs/api.json
+configs/.env
+*.ak
+*_ak.txt
+*.key
+
+# Local models and user-provided data
+models/*
+!models/.gitkeep
+benchmarks/
+results/
+data/
+
+# Local notebooks
+*.ipynb
