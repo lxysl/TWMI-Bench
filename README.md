@@ -23,9 +23,8 @@
 </p>
 
 <p>
-  <!-- Links not available yet: replace "#" when the paper is out. -->
-  <a href="#"><img alt="Paper" src="https://img.shields.io/badge/Paper-coming%20soon-4b5563?logo=googledocs&logoColor=white"></a>
-  <a href="#"><img alt="arXiv" src="https://img.shields.io/badge/arXiv-coming%20soon-b31b1b?logo=arxiv&logoColor=white"></a>
+  <a href="https://arxiv.org/pdf/2612.13699"><img alt="Paper" src="https://img.shields.io/badge/Paper-PDF-4b5563?logo=googledocs&logoColor=white"></a>
+  <a href="https://arxiv.org/abs/2612.13699"><img alt="arXiv" src="https://img.shields.io/badge/arXiv-2612.13699-b31b1b?logo=arxiv&logoColor=white"></a>
   <a href="https://lxysl.github.io/TWMI-Bench/"><img alt="Project Page" src="https://img.shields.io/badge/Project-Page-2f6feb?logo=googlechrome&logoColor=white"></a>
   <a href="https://huggingface.co/datasets/lxysl/TWMI-Bench"><img alt="Dataset" src="https://img.shields.io/badge/Dataset-Hugging%20Face-ffd21e?logo=huggingface&logoColor=black"></a>
 </p>
@@ -42,7 +41,7 @@
 
 ## News
 
-- **[2026-12]** TWMI-Bench is accepted to AAAI 2027. The code, the [dataset](https://huggingface.co/datasets/lxysl/TWMI-Bench), and the [project page](https://lxysl.github.io/TWMI-Bench/) are released.
+- **[2026-12]** TWMI-Bench is accepted to AAAI 2027. The [paper](https://arxiv.org/abs/2612.13699), the code, the [dataset](https://huggingface.co/datasets/lxysl/TWMI-Bench), and the [project page](https://lxysl.github.io/TWMI-Bench/) are released.
 
 ## Overview
 
@@ -252,13 +251,11 @@ If you find TWMI-Bench useful, please cite:
   author       = {Xiaoyu Liu and Yongdong Luo and Yuhao Chen and YiFan Zhang and
                   Minghua Wu and Xiawu Zheng and Yibo Hu and Meiguang Jin and Chaoyou Fu},
   year         = {2026},
-  eprint       = {XXXX.XXXXX},
+  eprint       = {2612.13699},
   archivePrefix= {arXiv},
   primaryClass = {cs.CV}
 }
 ```
-
-The arXiv identifier is a placeholder until the paper is released.
 
 ## Acknowledgements
 
