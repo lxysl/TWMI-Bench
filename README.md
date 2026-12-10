@@ -32,6 +32,13 @@
 </div>
 
 <p align="center">
+  <a href="assets/teaser_video.mp4"><img src="assets/teaser_video.gif" width="100%" alt="TWMI-Bench at a glance"></a>
+</p>
+<p align="center"><em>
+  TWMI-Bench at a glance (click for the <a href="assets/teaser_video.mp4">MP4 version</a>).
+</em></p>
+
+<p align="center">
   <img src="assets/teaser.jpg" width="100%" alt="Overview of TWMI-Bench">
 </p>
 <p align="center"><em>
