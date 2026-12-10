@@ -38,14 +38,6 @@
   TWMI-Bench at a glance (click for the <a href="assets/teaser_video.mp4">MP4 version</a>).
 </em></p>
 
-<p align="center">
-  <img src="assets/teaser.jpg" width="100%" alt="Overview of TWMI-Bench">
-</p>
-<p align="center"><em>
-  Overview of TWMI-Bench. Left: examples with strong inter-image dependencies, where the model must invoke
-  multi-image tools to answer accurately. Middle: benchmark and tool statistics. Right: the capability taxonomy.
-</em></p>
-
 ## News
 
 - **[2026-12]** TWMI-Bench is accepted to AAAI 2027. The [paper](https://arxiv.org/abs/2612.13699), the code, the [dataset](https://huggingface.co/datasets/lxysl/TWMI-Bench), and the [project page](https://lxysl.github.io/TWMI-Bench/) are released.
